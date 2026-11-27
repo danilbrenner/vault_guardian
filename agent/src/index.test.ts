@@ -17,6 +17,7 @@ const readyEnv = {
   OPENAI_API_KEY: "sk-test",
   OPENAI_MODEL: "gpt-test",
   MCP_BASE_URL: "http://mcp:8080",
+  IMPORTANT_PATH: "/tmp/vault-guardian-unused.csv",
 };
 
 const botInfo: BotFullInfo = {
@@ -60,6 +61,7 @@ test("entrypoint uses the token from the environment and starts polling", async 
       OPENAI_API_KEY: "sk-test",
       OPENAI_MODEL: "gpt-test",
       MCP_BASE_URL: "http://mcp:8080",
+      IMPORTANT_PATH: "/tmp/vault-guardian-unused.csv",
     },
     {
       start: async (bot) => {
@@ -67,6 +69,7 @@ test("entrypoint uses the token from the environment and starts polling", async 
       },
       connect: async () => ({
         tools: async () => ({}),
+        listItems: async () => [],
         close: async () => {},
       }),
     },
@@ -96,6 +99,7 @@ test("entrypoint uses ALLOWED_CHAT_ID and drops other chats", async () => {
       OPENAI_API_KEY: "sk-test",
       OPENAI_MODEL: "gpt-test",
       MCP_BASE_URL: "http://mcp:8080",
+      IMPORTANT_PATH: "/tmp/vault-guardian-unused.csv",
     },
     {
       start: async (started) => {
@@ -103,6 +107,7 @@ test("entrypoint uses ALLOWED_CHAT_ID and drops other chats", async () => {
       },
       connect: async () => ({
         tools: async () => ({}),
+        listItems: async () => [],
         close: async () => {},
       }),
     },
@@ -179,6 +184,7 @@ test("entrypoint exposes vault tools and does not add a command handler", async 
       endpoint = url;
       return {
         tools: async () => tools,
+        listItems: async () => [],
         close: async () => {
           closed = true;
         },
@@ -197,7 +203,7 @@ test("entrypoint exposes vault tools and does not add a command handler", async 
   assert.equal(endpoint, "http://mcp:8080/mcp");
   assert.equal(requests.length, 1);
   assert.equal(requests[0]?.prompt, "/status");
-  assert.equal(requests[0]?.tools, tools);
+  assert.equal(requests[0]?.tools?.cache_status, tools.cache_status);
   assert.equal(closed, true);
 });
 
@@ -223,6 +229,7 @@ test("a failed vault connection does not start polling and a failed start still 
         tools: async () => {
           throw new Error("tools failed");
         },
+        listItems: async () => [],
         close: async () => {
           closed = true;
         },
@@ -239,6 +246,7 @@ test("a failed vault connection does not start polling and a failed start still 
 function fakeSession() {
   return {
     tools: async () => ({ list_items: { description: "list" } }) as unknown as ToolSet,
+    listItems: async () => [],
     close: async () => {},
   };
 }

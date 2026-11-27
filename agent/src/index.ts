@@ -8,7 +8,8 @@ import { pathToFileURL } from "node:url";
 import type { Bot } from "grammy";
 
 import { completeReply, type ReplyGenerate, type ReplyModel } from "./agent/reply.ts";
-import { allowedChatId, mcpEndpoint, openaiApiKey, openaiModel, telegramToken } from "./env.ts";
+import { allowedChatId, importantPath, mcpEndpoint, openaiApiKey, openaiModel, telegramToken } from "./env.ts";
+import { importantTools } from "./important/tools.ts";
 import { createBot, startPolling } from "./telegram/telegram.ts";
 import { connectVault, type VaultSession } from "./vault/client.ts";
 
@@ -28,11 +29,15 @@ export async function main(
   const apiKey = openaiApiKey(env);
   const model = openaiModel(env);
   const endpoint = mcpEndpoint(env);
+  const file = importantPath(env);
   const start = deps.start ?? startPolling;
   const connect = deps.connect ?? connectVault;
   const vault = await connect(endpoint);
   try {
-    const tools = await vault.tools();
+    const tools = {
+      ...await vault.tools(),
+      ...importantTools(file, vault),
+    };
     const reply = (text: string) => completeReply(text, {
       apiKey,
       model,

@@ -64,6 +64,7 @@ test("the agent process does not read Bitwarden secrets or call the vault by han
 function fakeSession() {
   return {
     tools: async () => ({ list_items: { description: "list" } }) as unknown as ToolSet,
+    listItems: async () => [],
     close: async () => {},
   };
 }

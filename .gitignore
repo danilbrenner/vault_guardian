@@ -82,6 +82,9 @@ build/Release
 .vite/
 *.tsbuildinfo
 
+# Agent memory. Not source.
+important.csv
+
 # Environment files
 .env
 .env.*

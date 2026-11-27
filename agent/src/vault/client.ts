@@ -4,8 +4,17 @@
 import type { ToolSet } from "ai";
 import { createMCPClient } from "@ai-sdk/mcp";
 
+import { loginsFromList, type Login, type ToolResult } from "./items.ts";
+
 export type VaultSession = {
   tools: () => Promise<ToolSet>;
+  listItems: () => Promise<Login[]>;
+  close: () => Promise<void>;
+};
+
+export type ToolCaller = {
+  tools: () => Promise<ToolSet>;
+  callTool: (args: { name: string; arguments?: Record<string, unknown> }) => Promise<unknown>;
   close: () => Promise<void>;
 };
 
@@ -34,10 +43,21 @@ export async function connectVault(
   });
 }
 
+export function sessionFromCaller(caller: ToolCaller): VaultSession {
+  return {
+    tools: () => caller.tools(),
+    listItems: async () => loginsFromList(
+      await caller.callTool({ name: "list_items", arguments: {} }) as ToolResult,
+    ),
+    close: () => caller.close(),
+  };
+}
+
 async function connectStreamableHttp(config: VaultConnectConfig): Promise<VaultSession> {
   const client = await createMCPClient(config);
-  return {
-    tools: async () => client.tools(),
+  return sessionFromCaller({
+    tools: () => client.tools(),
+    callTool: (args) => client.callTool(args),
     close: () => client.close(),
-  };
+  });
 }

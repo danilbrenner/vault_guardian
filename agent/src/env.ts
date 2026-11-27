@@ -60,6 +60,14 @@ export function mcpEndpoint(env: NodeJS.ProcessEnv): string {
   return `${url.origin}/mcp`;
 }
 
+export function importantPath(env: NodeJS.ProcessEnv): string {
+  const raw = env.IMPORTANT_PATH;
+  if (raw === undefined || raw.trim() === "") {
+    throw new ConfigError("IMPORTANT_PATH is required");
+  }
+  return raw.trim();
+}
+
 export function allowedChatId(env: NodeJS.ProcessEnv): number {
   const raw = env.ALLOWED_CHAT_ID;
   if (raw === undefined || raw.trim() === "") {
