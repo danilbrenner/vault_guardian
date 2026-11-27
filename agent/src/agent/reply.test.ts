@@ -48,8 +48,10 @@ test("a missing model config does not start polling", async () => {
       TELEGRAM_BOT_TOKEN: "123:abc",
       ALLOWED_CHAT_ID: "42",
       OPENAI_API_KEY: "sk-test",
-    }, async () => {
-      started = true;
+    }, {
+      start: async () => {
+        started = true;
+      },
     }),
     (err: unknown) => err instanceof ConfigError && /OPENAI_MODEL/.test(err.message),
   );
@@ -60,8 +62,10 @@ test("a missing model config does not start polling", async () => {
     () => main({
       TELEGRAM_BOT_TOKEN: "123:abc",
       ALLOWED_CHAT_ID: "42",
-    }, async () => {
-      started = true;
+    }, {
+      start: async () => {
+        started = true;
+      },
     }),
     (err: unknown) => err instanceof ConfigError && /OPENAI_API_KEY/.test(err.message),
   );

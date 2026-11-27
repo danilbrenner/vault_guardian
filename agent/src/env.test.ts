@@ -29,7 +29,7 @@ test("a non-integer or out-of-range id fails closed", () => {
   );
 });
 
-test("runtime dependencies are grammY, the AI SDK, and the OpenAI provider", () => {
+test("runtime dependencies are grammY, the AI SDK, and its OpenAI and MCP clients", () => {
   const pkgPath = path.join(
     path.dirname(fileURLToPath(import.meta.url)),
     "..",
@@ -41,7 +41,7 @@ test("runtime dependencies are grammY, the AI SDK, and the OpenAI provider", () 
   };
   const deps: Record<string, string> = pkg.dependencies ?? {};
   const devDeps: Record<string, string> = pkg.devDependencies ?? {};
-  assert.deepEqual(Object.keys(deps).sort(), ["@ai-sdk/openai", "ai", "grammy"]);
+  assert.deepEqual(Object.keys(deps).sort(), ["@ai-sdk/mcp", "@ai-sdk/openai", "ai", "grammy"]);
   assert.equal(typeof devDeps["dotenv"], "string");
   assert.equal(devDeps["dotenv-cli"], undefined);
   for (const name of [...Object.keys(deps), ...Object.keys(devDeps)]) {

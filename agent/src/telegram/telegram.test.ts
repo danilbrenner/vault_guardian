@@ -58,8 +58,10 @@ test("startPolling uses long polling and does not pass webhook options", async (
 test("a missing token fails closed and does not start polling", async () => {
   let started = false;
   await assert.rejects(
-    () => main({}, async () => {
-      started = true;
+    () => main({}, {
+      start: async () => {
+        started = true;
+      },
     }),
     (err: unknown) => err instanceof ConfigError && /TELEGRAM_BOT_TOKEN/.test(err.message),
   );
@@ -74,9 +76,16 @@ test("entrypoint uses the token from the environment and starts polling", async 
       ALLOWED_CHAT_ID: "42",
       OPENAI_API_KEY: "sk-test",
       OPENAI_MODEL: "gpt-test",
+      MCP_BASE_URL: "http://mcp:8080",
     },
-    async (bot) => {
-      token = bot.token;
+    {
+      start: async (bot) => {
+        token = bot.token;
+      },
+      connect: async () => ({
+        tools: async () => ({}),
+        close: async () => {},
+      }) as never,
     },
   );
   assert.equal(token, "123:from-env");

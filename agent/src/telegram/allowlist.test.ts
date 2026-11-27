@@ -31,8 +31,10 @@ const botInfo: BotFullInfo = {
 test("a missing chat id does not start polling", async () => {
   let started = false;
   await assert.rejects(
-    () => main({ TELEGRAM_BOT_TOKEN: "123:abc" }, async () => {
-      started = true;
+    () => main({ TELEGRAM_BOT_TOKEN: "123:abc" }, {
+      start: async () => {
+        started = true;
+      },
     }),
     (err: unknown) => err instanceof ConfigError && /ALLOWED_CHAT_ID/.test(err.message),
   );
@@ -95,9 +97,16 @@ test("entrypoint uses ALLOWED_CHAT_ID and drops other chats", async () => {
       ALLOWED_CHAT_ID: "-100",
       OPENAI_API_KEY: "sk-test",
       OPENAI_MODEL: "gpt-test",
+      MCP_BASE_URL: "http://mcp:8080",
     },
-    async (started) => {
-      bot = started;
+    {
+      start: async (started) => {
+        bot = started;
+      },
+      connect: async () => ({
+        tools: async () => ({}),
+        close: async () => {},
+      }) as never,
     },
   );
   assert.ok(bot);

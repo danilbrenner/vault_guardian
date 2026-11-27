@@ -7,20 +7,43 @@ import { pathToFileURL } from "node:url";
 
 import type { Bot } from "grammy";
 
-import { completeReply } from "./agent/reply.ts";
-import { allowedChatId, openaiApiKey, openaiModel, telegramToken } from "./env.ts";
+import { completeReply, type ReplyGenerate, type ReplyModel } from "./agent/reply.ts";
+import { allowedChatId, mcpEndpoint, openaiApiKey, openaiModel, telegramToken } from "./env.ts";
 import { createBot, startPolling } from "./telegram/telegram.ts";
+import { connectVault, type VaultSession } from "./vault/client.ts";
+
+export type MainDeps = {
+  start?: (bot: Bot) => Promise<void>;
+  connect?: (endpoint: string) => Promise<VaultSession>;
+  generate?: ReplyGenerate;
+  languageModel?: ReplyModel;
+};
 
 export async function main(
   env: NodeJS.ProcessEnv = process.env,
-  start: (bot: Bot) => Promise<void> = startPolling,
+  deps: MainDeps = {},
 ): Promise<void> {
   const token = telegramToken(env);
   const chatId = allowedChatId(env);
   const apiKey = openaiApiKey(env);
   const model = openaiModel(env);
-  const reply = (text: string) => completeReply(text, { apiKey, model });
-  await start(createBot(token, { allowedChatId: chatId, reply }));
+  const endpoint = mcpEndpoint(env);
+  const start = deps.start ?? startPolling;
+  const connect = deps.connect ?? connectVault;
+  const vault = await connect(endpoint);
+  try {
+    const tools = await vault.tools();
+    const reply = (text: string) => completeReply(text, {
+      apiKey,
+      model,
+      tools,
+      generate: deps.generate,
+      languageModel: deps.languageModel,
+    });
+    await start(createBot(token, { allowedChatId: chatId, reply }));
+  } finally {
+    await vault.close();
+  }
 }
 
 function isDirectRun(): boolean {

@@ -2,7 +2,7 @@
 // The Vercel AI SDK and the OpenAI provider are the only model client.
 // Do not call the OpenAI HTTP API, do not stream, and do not add another provider.
 
-import { generateText, type LanguageModel } from "ai";
+import { generateText, stepCountIs, type LanguageModel, type StopCondition, type ToolSet } from "ai";
 import { createOpenAI } from "@ai-sdk/openai";
 
 export const HARDCODED_PROMPT =
@@ -10,10 +10,14 @@ export const HARDCODED_PROMPT =
 
 export type ReplyModel = (apiKey: string, modelId: string) => LanguageModel;
 
+export const MAX_TOOL_STEPS = 8;
+
 export type ReplyRequest = {
   model: LanguageModel;
   prompt: string;
   instructions: string;
+  tools?: ToolSet;
+  stopWhen?: StopCondition<ToolSet> | Array<StopCondition<ToolSet>>;
 };
 
 export type ReplyGenerate = (input: ReplyRequest) => Promise<{ text: string }>;
@@ -29,6 +33,7 @@ export async function completeReply(
     model: string;
     generate?: ReplyGenerate;
     languageModel?: ReplyModel;
+    tools?: ToolSet;
   },
 ): Promise<string> {
   const languageModel = options.languageModel ?? openAILanguageModel;
@@ -37,6 +42,10 @@ export async function completeReply(
     prompt: message,
     instructions: HARDCODED_PROMPT,
   };
+  if (options.tools) {
+    request.tools = options.tools;
+    request.stopWhen = stepCountIs(MAX_TOOL_STEPS);
+  }
   const result = options.generate
     ? await options.generate(request)
     : await generateText(request);

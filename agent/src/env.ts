@@ -34,6 +34,32 @@ export function openaiModel(env: NodeJS.ProcessEnv): string {
   return raw.trim();
 }
 
+export function mcpEndpoint(env: NodeJS.ProcessEnv): string {
+  const raw = env.MCP_BASE_URL;
+  if (raw === undefined || raw.trim() === "") {
+    throw new ConfigError("MCP_BASE_URL is required");
+  }
+  let url: URL;
+  try {
+    url = new URL(raw.trim());
+  } catch {
+    throw new ConfigError("MCP_BASE_URL must be an absolute http(s) URL");
+  }
+  if (url.protocol !== "http:" && url.protocol !== "https:") {
+    throw new ConfigError("MCP_BASE_URL must be an http(s) URL");
+  }
+  if (url.username !== "" || url.password !== "") {
+    throw new ConfigError("MCP_BASE_URL must not include credentials");
+  }
+  if (url.search !== "" || url.hash !== "") {
+    throw new ConfigError("MCP_BASE_URL must not include a query or fragment");
+  }
+  if (url.pathname.replace(/\/+$/, "") !== "") {
+    throw new ConfigError("MCP_BASE_URL must be an origin");
+  }
+  return `${url.origin}/mcp`;
+}
+
 export function allowedChatId(env: NodeJS.ProcessEnv): number {
   const raw = env.ALLOWED_CHAT_ID;
   if (raw === undefined || raw.trim() === "") {
