@@ -49,6 +49,8 @@ Important: 8
 
 If all important items are fine, the report says `✅ Important — all good` instead. The bot never asks for a password.
 
+A daily check runs at 08:00 local time. It sends a message only when the set of critical findings changes. Age alone does not count. A weekly report is sent every Monday at 08:00 through the same path as `/report`. Set `DAILY_CRON` and `WEEKLY_CRON` to change those times. An invalid value stops the process.
+
 ## MCP server
 
 The MCP server uses Streamable HTTP at `http://localhost:8080/mcp` by default. Run it with `just run-mcp`, which sources `mcp/.env` in the same shell before starting the server. Copy `mcp/.env.example` to `mcp/.env` and set `BW_DATA_DIR` to a writable directory; otherwise bw falls back to `/var/lib/bw`. Set `MCP_ADDR` to change the listen address. Set `BW_DATA_DIR` and `BW_SECRETS_DIR` to override the default Bitwarden data (`/var/lib/bw`) and secret-file (`/run/secrets`) directories. To inspect a running server, use `just inspect-mcp`. The endpoint has no authentication, so keep it on a trusted network and do not expose it publicly.

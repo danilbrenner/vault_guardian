@@ -68,6 +68,18 @@ export function importantPath(env: NodeJS.ProcessEnv): string {
   return raw.trim();
 }
 
+export function dailyCron(env: NodeJS.ProcessEnv): string {
+  const raw = env.DAILY_CRON;
+  if (raw === undefined || raw.trim() === "") return "0 8 * * *";
+  return raw.trim();
+}
+
+export function weeklyCron(env: NodeJS.ProcessEnv): string {
+  const raw = env.WEEKLY_CRON;
+  if (raw === undefined || raw.trim() === "") return "0 8 * * 1";
+  return raw.trim();
+}
+
 export function allowedChatId(env: NodeJS.ProcessEnv): number {
   const raw = env.ALLOWED_CHAT_ID;
   if (raw === undefined || raw.trim() === "") {

@@ -1,6 +1,7 @@
 // Agent process entrypoint.
 // Reads the process environment, then long-polls Telegram for one allowed chat.
 // Every allowed message is one completed text generation.
+// Daily and weekly checks run in this process. Weekly sends /report through the agent.
 
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -10,6 +11,7 @@ import type { Bot } from "grammy";
 import { completeReply, type ReplyGenerate, type ReplyModel } from "./agent/reply.ts";
 import { allowedChatId, importantPath, mcpEndpoint, openaiApiKey, openaiModel, telegramToken } from "./env.ts";
 import { importantTools } from "./important/tools.ts";
+import { findingsStatePath, loadFindings, scheduleFromEnv, watchVault } from "./schedule/schedule.ts";
 import { createBot, startPolling } from "./telegram/telegram.ts";
 import { connectVault, type VaultSession } from "./vault/client.ts";
 
@@ -18,6 +20,7 @@ export type MainDeps = {
   connect?: (endpoint: string) => Promise<VaultSession>;
   generate?: ReplyGenerate;
   languageModel?: ReplyModel;
+  schedule?: (bot: Bot) => { stop: () => void };
 };
 
 export async function main(
@@ -30,9 +33,11 @@ export async function main(
   const model = openaiModel(env);
   const endpoint = mcpEndpoint(env);
   const file = importantPath(env);
+  const schedule = scheduleFromEnv(env);
   const start = deps.start ?? startPolling;
   const connect = deps.connect ?? connectVault;
   const vault = await connect(endpoint);
+  let stopSchedule = () => {};
   try {
     const tools = {
       ...await vault.tools(),
@@ -45,8 +50,20 @@ export async function main(
       generate: deps.generate,
       languageModel: deps.languageModel,
     });
-    await start(createBot(token, { allowedChatId: chatId, reply }));
+    const bot = createBot(token, { allowedChatId: chatId, reply });
+    const scheduled = deps.schedule ?? ((started: Bot) => watchVault({
+      bot: started,
+      chatId,
+      daily: schedule.daily,
+      weekly: schedule.weekly,
+      findings: () => loadFindings(file, vault),
+      stateFile: findingsStatePath(file),
+      reply,
+    }));
+    stopSchedule = scheduled(bot).stop;
+    await start(bot);
   } finally {
+    stopSchedule();
     await vault.close();
   }
 }

@@ -45,3 +45,10 @@ export function criticalFindings(important: ImportantItem[], logins: Login[]): F
     .filter(isFindingEntry)
     .map(toFinding);
 }
+
+export function findingFingerprint(findings: Finding[]): string {
+  return findings
+    .map((finding) => `${finding.id}\t${finding.strength}\t${finding.recommendation}`)
+    .sort()
+    .join("\n");
+}

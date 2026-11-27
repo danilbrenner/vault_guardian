@@ -84,6 +84,7 @@ build/Release
 
 # Agent memory. Not source.
 important.csv
+*.findings
 
 # Environment files
 .env
