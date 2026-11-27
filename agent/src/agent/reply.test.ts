@@ -9,7 +9,8 @@ import type { BotFullInfo, Update } from "grammy/types";
 
 import type { DropLog } from "../telegram/allowlist.ts";
 import { createBot } from "../telegram/telegram.ts";
-import { HARDCODED_PROMPT, completeReply, type ReplyRequest } from "./reply.ts";
+import { systemPrompt } from "./prompt.ts";
+import { completeReply, type ReplyRequest } from "./reply.ts";
 
 const botInfo: BotFullInfo = {
   id: 1,
@@ -50,7 +51,7 @@ test("an allowed message is one completed generation and the reply is sent to th
 
   assert.equal(requests.length, 1);
   assert.equal(requests[0]?.prompt, "what should I change?");
-  assert.equal(requests[0]?.instructions, HARDCODED_PROMPT);
+  assert.equal(requests[0]?.instructions, systemPrompt());
   assert.deepEqual(models, [{ apiKey: "sk-test", model: "gpt-test" }]);
   assert.equal(JSON.stringify(requests).includes("sk-test"), false);
   assert.deepEqual(calls, answered(42, "GitHub is weak."));
@@ -103,9 +104,11 @@ test("an empty completion is not sent", async () => {
 });
 
 test("the prompt does not request a password and there is no password field", () => {
-  assert.match(HARDCODED_PROMPT, /Never ask for, accept, or repeat a password/);
-  assert.equal(/\bpassword\s*:/.test(HARDCODED_PROMPT), false);
+  const prompt = systemPrompt();
+  assert.match(prompt, /Never ask for, accept, or repeat a password/);
+  assert.equal(/\bpassword\s*:/.test(prompt), false);
   const src = source("reply.ts");
+  assert.equal(src.includes("HARDCODED_PROMPT"), false);
   assert.equal(/\bpassword\s*:/.test(src), false);
   assert.equal(src.includes("streamText"), false);
   assert.equal(src.includes("api.openai.com"), false);

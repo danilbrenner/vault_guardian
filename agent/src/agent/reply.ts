@@ -5,8 +5,9 @@
 import { generateText, stepCountIs, type LanguageModel, type StopCondition, type ToolSet } from "ai";
 import { createOpenAI } from "@ai-sdk/openai";
 
-export const HARDCODED_PROMPT =
-  "You are Vault Guardian. Answer the user's message in plain text. Never ask for, accept, or repeat a password.";
+import { systemPrompt } from "./prompt.ts";
+
+const INSTRUCTIONS = systemPrompt();
 
 export type ReplyModel = (apiKey: string, modelId: string) => LanguageModel;
 
@@ -40,7 +41,7 @@ export async function completeReply(
   const request: ReplyRequest = {
     model: languageModel(options.apiKey, options.model),
     prompt: message,
-    instructions: HARDCODED_PROMPT,
+    instructions: INSTRUCTIONS,
   };
   if (options.tools) {
     request.tools = options.tools;

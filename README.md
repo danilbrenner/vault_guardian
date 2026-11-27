@@ -31,6 +31,24 @@ Set `MCP_BASE_URL` to the MCP server origin, such as `http://localhost:8080`. Th
 
 Important item ids and optional notes are stored in the CSV at `IMPORTANT_PATH`. `/important` and `/forget` are still ordinary messages; provide item ids (the agent can look them up from the vault if you provide names). The model reads the full list and saves a complete replacement; omitted items are removed, and an empty list clears it. Notes provide non-secret context, so the model should preserve notes for entries it keeps. Strength below Strong on an important item is a finding. Age is shown as context and is not a finding by itself. Other items are ignored.
 
+A report looks like this when a critical item needs attention:
+
+```
+🔐 Vault Guardian — Report
+
+Total items: 247
+Critical: 8
+
+⚠️ Problems in critical (1):
+
+1. GitHub (d***l@gmail.com)
+   • Strength: Weak
+   • Age: 640 days
+   • Recommendation: change
+```
+
+If every critical item is fine, the report says `✅ Critical — all good` instead. The bot never asks for a password.
+
 ## MCP server
 
 The MCP server uses Streamable HTTP at `http://localhost:8080/mcp` by default. Run it with `just run-mcp`, which sources `mcp/.env` in the same shell before starting the server. Copy `mcp/.env.example` to `mcp/.env` and set `BW_DATA_DIR` to a writable directory; otherwise bw falls back to `/var/lib/bw`. Set `MCP_ADDR` to change the listen address. Set `BW_DATA_DIR` and `BW_SECRETS_DIR` to override the default Bitwarden data (`/var/lib/bw`) and secret-file (`/run/secrets`) directories. To inspect a running server, use `just inspect-mcp`. The endpoint has no authentication, so keep it on a trusted network and do not expose it publicly.
