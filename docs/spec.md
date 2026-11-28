@@ -9,7 +9,7 @@ Vault Guardian is a personal agent that regularly analyzes a Bitwarden vault and
 ### v1 Scope
 
 - Stateless-ish MCP server (Go) that returns password metrics
-- Agent (Node.js) with persistent memory for critical items
+- Agent (Node.js) with persistent memory for important items
 - Telegram bot as the sole user interface (grammY, long polling)
 - Daily check + weekly report
 - Two-container deployment for isolation
@@ -190,7 +190,7 @@ Usernames are masked before leaving the MCP (e.g. `d***l@gmail.com`).
 
 - Telegram bot via grammY (long polling)
 - Model calls through the Vercel AI SDK and the OpenAI provider (§4.6)
-- Persistent memory of critical items
+- Persistent memory of important items
 - Scheduling (daily check + weekly report) via in-process cron
 - Interpreting MCP metrics and generating recommendations
 - Answering free-form user questions
@@ -229,9 +229,9 @@ string,optional string
 🔐 Vault Guardian — Report
 
 Total items: 247
-Critical: 8
+Important: 8
 
-✅ Critical — all good
+✅ Important — all good
 ```
 
 or
@@ -240,9 +240,9 @@ or
 🔐 Vault Guardian — Report
 
 Total items: 247
-Critical: 8
+Important: 8
 
-⚠️ Problems in critical (1):
+⚠️ Critical issues in important items (1):
 
 1. GitHub (d***l@gmail.com)
    • Strength: Weak
@@ -250,9 +250,9 @@ Critical: 8
    • Recommendation: change
 ```
 
-- Only critical items with problems are listed.
-- Non-critical items are ignored in v1.
-- No automatic suggestions to add new items to critical in v1.
+- Only important items with critical issues are listed.
+- Other items are ignored in v1.
+- No automatic suggestions to add new items to important in v1.
 
 ### 4.5 Scheduling
 
@@ -272,7 +272,7 @@ Breach checks against the HIBP range API are not part of v1.
 - Send the password prefix to `https://api.pwnedpasswords.com/range/{prefix}` with `Add-Padding: true`.
 - `pwned_count` is the matching count, or `0`. Never store or return the SHA-1.
 - `list_logins` gains a `pwned` filter (`pwned_count > 0`).
-- A pwned critical item is `change immediately`. Weak remains `change`.
+- A pwned important item is `change immediately`. Weak remains `change`.
 
 ## 6. Out of Scope for v1
 

@@ -30,14 +30,15 @@ test("the system prompt describes the tools, the report, and never requests a pa
   assert.match(prompt, /no password field to request/);
   for (const name of TOOLS) assert.match(prompt, new RegExp(`\\b${name}\\b`));
   assert.match(prompt, /🔐 Vault Guardian — Report/);
-  assert.match(prompt, /✅ Critical — all good/);
-  assert.match(prompt, /⚠️ Problems in critical \(1\):/);
+  assert.match(prompt, /Important: 8/);
+  assert.match(prompt, /✅ Important — all good/);
+  assert.match(prompt, /⚠️ Critical issues in important items \(1\):/);
   assert.match(prompt, /• Strength: Weak/);
   assert.match(prompt, /• Age: 640 days/);
   assert.match(prompt, /• Recommendation: change/);
   assert.match(prompt, /Age is context, not a finding by itself/);
   assert.match(prompt, /allow_weak suppresses a strength-only finding/);
-  assert.match(prompt, /Ignore non-critical items/);
+  assert.match(prompt, /Ignore other items/);
   assert.equal(prompt.includes("pwned_count"), false);
 });
 
@@ -63,8 +64,8 @@ test("the system prompt adds no tools and no commands", () => {
     "/sync",
   ]);
   const src = readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "important", "tools.ts"), "utf8");
-  for (const name of ["upsert_important", "delete_important", "list_important", "critical_findings"]) {
+  for (const name of ["save_important", "list_important", "critical_findings"]) {
     assert.match(src, new RegExp(`${name}: tool\\(`));
   }
-  assert.equal((src.match(/: tool\(/g) ?? []).length, 4);
+  assert.equal((src.match(/: tool\(/g) ?? []).length, 3);
 });

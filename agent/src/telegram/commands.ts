@@ -4,7 +4,7 @@
 import type { BotCommand } from "grammy/types";
 
 export const COMMANDS: readonly BotCommand[] = [
-  { command: "report", description: "Full report focused on critical items" },
+  { command: "report", description: "Full report focused on important items" },
   { command: "sync", description: "Force MCP cache refresh" },
   { command: "status", description: "Show MCP cache status" },
   { command: "important", description: "Mark item as important (by id)" },
