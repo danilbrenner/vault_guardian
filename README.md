@@ -49,7 +49,7 @@ Important: 8
 
 If all important items are fine, the report says `✅ Important — all good` instead. The bot never asks for a password.
 
-A daily check runs at 08:00 local time. It sends a message only when the set of critical findings changes. Age alone does not count. A weekly report is sent every Monday at 08:00 through the same path as `/report`. Set `DAILY_CRON` and `WEEKLY_CRON` to change those times. An invalid value stops the process.
+A daily check runs at 08:00 local time. It sends a message only when the set of critical findings changes. Age alone does not count. A weekly report is sent every Monday at 08:00 through the same path as `/report`. Set `DAILY_CRON` and `WEEKLY_CRON` to valid node-cron expressions to change the schedules. An invalid value stops the process.
 
 ## MCP server
 

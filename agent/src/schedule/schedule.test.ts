@@ -6,15 +6,13 @@ import { test } from "node:test";
 
 import { ConfigError } from "../env.ts";
 import { findingFingerprint, type Finding } from "../important/findings.ts";
-import { upsertImportant } from "../important/store.ts";
+import { saveImportant } from "../important/store.ts";
 import { main } from "../index.ts";
 import type { Login } from "../vault/items.ts";
 import {
   DAILY_PROMPT,
   findingsStatePath,
   loadFindings,
-  nextOccurrence,
-  parseCron,
   readFindingsState,
   runDaily,
   runWeekly,
@@ -24,27 +22,20 @@ import {
   writeFindingsState,
 } from "./schedule.ts";
 
-test("cron defaults are 08:00 daily and Monday 08:00, and invalid cron fails closed", () => {
+test("cron defaults are 08:00 daily and Monday 08:00, and standard cron syntax is accepted", () => {
   assert.deepEqual(scheduleFromEnv({}), {
-    daily: { minute: 0, hour: 8 },
-    weekly: { minute: 0, hour: 8, weekday: 1 },
+    daily: "0 8 * * *",
+    weekly: "0 8 * * 1",
   });
-  assert.deepEqual(parseCron("15 9 * * *", "daily"), { minute: 15, hour: 9 });
-  assert.deepEqual(parseCron("0 8 * * 7", "weekly"), { minute: 0, hour: 8, weekday: 0 });
-  assert.throws(() => parseCron("0 8 * * 1", "daily"), ConfigError);
-  assert.throws(() => parseCron("0 8 * * *", "weekly"), ConfigError);
-  assert.throws(() => parseCron("60 8 * * *", "daily"), ConfigError);
-  assert.throws(() => parseCron("0 24 * * *", "daily"), ConfigError);
-});
-
-test("next run is the following occurrence, not the current instant", () => {
-  const fridayMorning = new Date(2026, 10, 27, 7, 0, 0, 0);
-  const daily = nextOccurrence(fridayMorning, { minute: 0, hour: 8 });
-  assert.equal(daily.getTime(), new Date(2026, 10, 27, 8, 0, 0, 0).getTime());
-  const afterDaily = nextOccurrence(new Date(2026, 10, 27, 8, 0, 0, 0), { minute: 0, hour: 8 });
-  assert.equal(afterDaily.getTime(), new Date(2026, 10, 28, 8, 0, 0, 0).getTime());
-  const weekly = nextOccurrence(fridayMorning, { minute: 0, hour: 8, weekday: 1 });
-  assert.equal(weekly.getTime(), new Date(2026, 10, 30, 8, 0, 0, 0).getTime());
+  assert.deepEqual(scheduleFromEnv({
+    DAILY_CRON: "*/15 9-17 * * 1-5",
+    WEEKLY_CRON: "0 8 * * 0",
+  }), {
+    daily: "*/15 9-17 * * 1-5",
+    weekly: "0 8 * * 0",
+  });
+  assert.throws(() => scheduleFromEnv({ DAILY_CRON: "not cron" }), ConfigError);
+  assert.throws(() => scheduleFromEnv({ WEEKLY_CRON: "60 8 * * 1" }), ConfigError);
 });
 
 test("the finding set ignores age", () => {
@@ -142,14 +133,13 @@ test("weekly always sends /report through the agent", async () => {
   assert.deepEqual(sent, ["weekly report"]);
 });
 
-test("loadFindings ignores non-critical items and allow_weak", async () => {
+test("loadFindings includes only listed items with non-strong passwords", async () => {
   const file = await tempFile("important.csv");
-  await upsertImportant(file, { id: "weak", allowWeak: false });
-  await upsertImportant(file, { id: "allowed", allowWeak: true });
+  await saveImportant(file, [{ id: "weak" }, { id: "allowed" }]);
   const findings = await loadFindings(file, {
     listItems: async () => [
       login({ id: "weak", name: "GitHub", strength: "Weak" }),
-      login({ id: "allowed", name: "Mail", strength: "VeryWeak" }),
+      login({ id: "allowed", name: "Mail", strength: "Strong" }),
       login({ id: "other", name: "News", strength: "VeryWeak" }),
     ],
   });
@@ -158,56 +148,26 @@ test("loadFindings ignores non-critical items and allow_weak", async () => {
   await rm(path.dirname(file), { recursive: true, force: true });
 });
 
-test("the scheduler runs the earliest job, including both when they coincide, then reschedules", async () => {
-  let current = new Date(2026, 10, 27, 7, 0, 0, 0);
-  const queued: Array<{ fn: () => void; ms: number; cancelled: boolean }> = [];
+test("node-cron schedules both jobs, serializes coincident runs, and stops both tasks", async () => {
+  const queued: Array<{ expression: string; run: () => Promise<void>; stopped: boolean }> = [];
   const runs: string[] = [];
   const handle = startScheduler({
-    now: () => current,
-    setTimer: (fn, ms) => {
-      const entry = { fn, ms, cancelled: false };
+    schedule: (expression, run) => {
+      const entry = { expression, run, stopped: false };
       queued.push(entry);
-      return { cancel: () => { entry.cancelled = true; } };
+      return { stop: () => { entry.stopped = true; } };
     },
-    daily: { minute: 0, hour: 8 },
-    weekly: { minute: 0, hour: 8, weekday: 1 },
+    daily: "0 8 * * *",
+    weekly: "0 8 * * 1",
     runDaily: async () => { runs.push("daily"); },
     runWeekly: async () => { runs.push("weekly"); },
   });
-  assert.equal(queued.length, 1);
-  assert.equal(queued[0]?.ms, 60 * 60 * 1000);
-  current = new Date(2026, 10, 27, 8, 0, 0, 0);
-  queued[0]?.fn();
-  await flush();
-  assert.deepEqual(runs, ["daily"]);
-  assert.equal(queued.length, 2);
+  assert.deepEqual(queued.map(({ expression }) => expression), ["0 8 * * *", "0 8 * * 1"]);
+  await Promise.all([queued[0]!.run(), queued[1]!.run()]);
+  assert.deepEqual(runs, ["daily", "weekly"]);
 
   handle.stop();
-  const pending = queued[queued.length - 1];
-  assert.equal(pending?.cancelled, true);
-  pending?.fn();
-  await flush();
-  assert.deepEqual(runs, ["daily"]);
-});
-
-test("Monday 08:00 runs the daily check and the weekly report", async () => {
-  const current = new Date(2026, 10, 30, 8, 0, 0, 0);
-  const runs: string[] = [];
-  let fired: (() => void) | undefined;
-  startScheduler({
-    now: () => new Date(current.getTime() - 1000),
-    setTimer: (fn) => {
-      fired = fn;
-      return { cancel: () => {} };
-    },
-    daily: { minute: 0, hour: 8 },
-    weekly: { minute: 0, hour: 8, weekday: 1 },
-    runDaily: async () => { runs.push("daily"); },
-    runWeekly: async () => { runs.push("weekly"); },
-  });
-  fired?.();
-  await flush();
-  assert.deepEqual(runs, ["daily", "weekly"]);
+  assert.deepEqual(queued.map(({ stopped }) => stopped), [true, true]);
 });
 
 test("an invalid cron does not connect or start polling", async () => {
@@ -265,7 +225,7 @@ test("the weekly run sends /report through the agent to the allowed chat", async
   const state = await tempFile("important.csv.findings");
   const prompts: string[] = [];
   const sent: Array<{ chatId: number; text: string }> = [];
-  let fired: (() => void) | undefined;
+  let weeklyRun: (() => Promise<void>) | undefined;
   const handle = watchVault({
     bot: {
       api: {
@@ -275,32 +235,32 @@ test("the weekly run sends /report through the agent to the allowed chat", async
       },
     },
     chatId: 42,
-    daily: { minute: 0, hour: 8 },
-    weekly: { minute: 0, hour: 8, weekday: 1 },
+    daily: "0 8 * * *",
+    weekly: "0 8 * * 1",
     findings: async () => [],
     stateFile: state,
     reply: async (text) => {
       prompts.push(text);
       return "weekly body";
     },
-    now: () => new Date(2026, 10, 30, 7, 59, 59, 0),
-    setTimer: (fn) => {
-      fired = fn;
-      return { cancel: () => {} };
+    schedule: (expression, run) => {
+      if (expression === "0 8 * * 1") weeklyRun = run;
+      return { stop: () => {} };
     },
   });
-  fired?.();
+  await weeklyRun?.();
   await waitFor(() => sent.length > 0);
   handle.stop();
   assert.deepEqual(prompts, ["/report"]);
   assert.deepEqual(sent, [{ chatId: 42, text: "weekly body" }]);
-  assert.equal(await readFindingsState(state), "");
+  assert.equal(await readFindingsState(state), null);
   await rm(path.dirname(state), { recursive: true, force: true });
 });
 
 function finding(overrides: Partial<Finding> & { id: string }): Finding {
   return {
     name: "GitHub",
+    note: "",
     masked_username: "d***l@gmail.com",
     folder: null,
     strength: "Weak",
@@ -326,10 +286,6 @@ function login(overrides: Partial<Login> & Pick<Login, "id" | "name">): Login {
 async function tempFile(name: string): Promise<string> {
   const dir = await mkdtemp(path.join(tmpdir(), "vault-guardian-"));
   return path.join(dir, name);
-}
-
-function flush(): Promise<void> {
-  return new Promise((resolve) => setImmediate(resolve));
 }
 
 function waitFor(ready: () => boolean): Promise<void> {

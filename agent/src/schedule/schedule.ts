@@ -3,6 +3,8 @@
 
 import { readFile, writeFile } from "node:fs/promises";
 
+import cron, { type ScheduledTask } from "node-cron";
+
 import { ConfigError, dailyCron, weeklyCron } from "../env.ts";
 import { criticalFindings, findingFingerprint, type Finding } from "../important/findings.ts";
 import { listImportant } from "../important/store.ts";
@@ -11,51 +13,21 @@ import type { Login } from "../vault/items.ts";
 export const DAILY_PROMPT =
   "Daily check. The critical finding set changed. Write the report for the current critical problems. Do not request a password.";
 
-export type CronTime = {
-  minute: number;
-  hour: number;
-  weekday?: number;
-};
-
-export type Timer = { cancel: () => void };
+export type CronScheduler = (
+  expression: string,
+  run: () => Promise<void>,
+) => Pick<ScheduledTask, "stop">;
 
 export type VaultList = {
   listItems: () => Promise<Login[]>;
 };
 
-const DAILY = /^(\d{1,2}) (\d{1,2}) \* \* \*$/;
-const WEEKLY = /^(\d{1,2}) (\d{1,2}) \* \* ([0-7])$/;
-
-export function parseCron(expr: string, kind: "daily" | "weekly"): CronTime {
-  const match = (kind === "daily" ? DAILY : WEEKLY).exec(expr.trim());
-  if (!match) throw new ConfigError(`${kind} cron is invalid`);
-  const minute = Number(match[1]);
-  const hour = Number(match[2]);
-  if (minute > 59 || hour > 23) throw new ConfigError(`${kind} cron is invalid`);
-  if (kind === "daily") return { minute, hour };
-  const weekday = Number(match[3]) === 7 ? 0 : Number(match[3]);
-  return { minute, hour, weekday };
-}
-
-export function scheduleFromEnv(env: NodeJS.ProcessEnv): { daily: CronTime; weekly: CronTime } {
-  return {
-    daily: parseCron(dailyCron(env), "daily"),
-    weekly: parseCron(weeklyCron(env), "weekly"),
-  };
-}
-
-export function nextOccurrence(now: Date, spec: CronTime): Date {
-  const candidate = new Date(now.getTime());
-  candidate.setSeconds(0, 0);
-  candidate.setHours(spec.hour, spec.minute, 0, 0);
-  if (spec.weekday === undefined) {
-    if (candidate.getTime() <= now.getTime()) candidate.setDate(candidate.getDate() + 1);
-    return candidate;
-  }
-  const delta = (spec.weekday - candidate.getDay() + 7) % 7;
-  candidate.setDate(candidate.getDate() + delta);
-  if (candidate.getTime() <= now.getTime()) candidate.setDate(candidate.getDate() + 7);
-  return candidate;
+export function scheduleFromEnv(env: NodeJS.ProcessEnv): { daily: string; weekly: string } {
+  const daily = dailyCron(env);
+  const weekly = weeklyCron(env);
+  if (!cron.validate(daily)) throw new ConfigError("daily cron is invalid");
+  if (!cron.validate(weekly)) throw new ConfigError("weekly cron is invalid");
+  return { daily, weekly };
 }
 
 export function findingsStatePath(csvPath: string): string {
@@ -112,18 +84,16 @@ export async function runWeekly(deps: {
 export function watchVault(options: {
   bot: { api: { sendMessage: (chatId: number, text: string) => Promise<unknown> } };
   chatId: number;
-  daily: CronTime;
-  weekly: CronTime;
+  daily: string;
+  weekly: string;
   findings: () => Promise<Finding[]>;
   stateFile: string;
   reply: (text: string) => Promise<string>;
-  now?: () => Date;
-  setTimer?: (fn: () => void, ms: number) => Timer;
+  schedule?: CronScheduler;
 }): { stop: () => void } {
   const send = (text: string) => options.bot.api.sendMessage(options.chatId, text).then(() => undefined);
   return startScheduler({
-    now: options.now,
-    setTimer: options.setTimer,
+    schedule: options.schedule,
     daily: options.daily,
     weekly: options.weekly,
     runDaily: async () => {
@@ -142,54 +112,33 @@ export function watchVault(options: {
 }
 
 export function startScheduler(options: {
-  now?: () => Date;
-  setTimer?: (fn: () => void, ms: number) => Timer;
-  daily: CronTime;
-  weekly: CronTime;
+  schedule?: CronScheduler;
+  daily: string;
+  weekly: string;
   runDaily: () => Promise<void>;
   runWeekly: () => Promise<void>;
   onError?: (err: unknown) => void;
 }): { stop: () => void } {
-  const now = options.now ?? (() => new Date());
-  const setTimer = options.setTimer ?? defaultTimer;
+  const schedule = options.schedule ?? scheduleCron;
   const onError = options.onError ?? logSchedulerError;
-  let stopped = false;
-  let timer: Timer | undefined;
-
-  const arm = () => {
-    if (stopped) return;
-    const current = now();
-    const dailyAt = nextOccurrence(current, options.daily);
-    const weeklyAt = nextOccurrence(current, options.weekly);
-    const nextAt = dailyAt.getTime() <= weeklyAt.getTime() ? dailyAt : weeklyAt;
-    const runs: Array<() => Promise<void>> = [];
-    if (dailyAt.getTime() === nextAt.getTime()) runs.push(options.runDaily);
-    if (weeklyAt.getTime() === nextAt.getTime()) runs.push(options.runWeekly);
-    const delay = Math.max(0, nextAt.getTime() - current.getTime());
-    timer = setTimer(() => {
-      if (stopped) return;
-      void runAll(runs).catch(onError).finally(() => {
-        if (!stopped) arm();
-      });
-    }, delay);
+  let pending = Promise.resolve();
+  const enqueue = (run: () => Promise<void>): Promise<void> => {
+    pending = pending.then(run).catch(onError);
+    return pending;
   };
-
-  arm();
+  const tasks = [
+    schedule(options.daily, () => enqueue(options.runDaily)),
+    schedule(options.weekly, () => enqueue(options.runWeekly)),
+  ];
   return {
     stop: () => {
-      stopped = true;
-      timer?.cancel();
+      for (const task of tasks) void task.stop();
     },
   };
 }
 
-async function runAll(runs: Array<() => Promise<void>>): Promise<void> {
-  for (const run of runs) await run();
-}
-
-function defaultTimer(fn: () => void, ms: number): Timer {
-  const timer = setTimeout(fn, ms);
-  return { cancel: () => clearTimeout(timer) };
+function scheduleCron(expression: string, run: () => Promise<void>): ScheduledTask {
+  return cron.schedule(expression, run, { noOverlap: true });
 }
 
 function logSchedulerError(err: unknown): void {
