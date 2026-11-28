@@ -29,7 +29,7 @@ Each message in that chat gets one completed reply. The bot does not stream. Set
 
 Set `MCP_BASE_URL` to the MCP server origin, such as `http://localhost:8080`. The agent uses Streamable HTTP at `/mcp`. It has no Bitwarden credentials and does not read the MCP secret files.
 
-Critical items are stored in the CSV at `IMPORTANT_PATH`. `/important` and `/forget` are still ordinary messages. The agent resolves a name or id through the vault tools and updates that file. A weak password on a critical item is a finding unless that item is marked `allow_weak`. Age is shown as context and is not a finding by itself. Items that are not critical are ignored.
+Important item ids and optional notes are stored in the CSV at `IMPORTANT_PATH`. `/important` and `/forget` are still ordinary messages; provide item ids (the agent can look them up from the vault if you provide names). The model reads the full list and saves a complete replacement; omitted items are removed, and an empty list clears it. Notes provide non-secret context, so the model should preserve notes for entries it keeps. Strength below Strong on an important item is a finding. Age is shown as context and is not a finding by itself. Other items are ignored.
 
 ## MCP server
 

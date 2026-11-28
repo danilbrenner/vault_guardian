@@ -1,12 +1,13 @@
-// Problems in critical items only.
-// allow_weak suppresses a strength-only finding. Age is context, not a finding.
+// Problems in important items only. Strength below Strong is a finding.
+// Age is context, not a finding.
 
-import type { CriticalItem } from "./store.ts";
+import type { ImportantItem } from "./store.ts";
 import type { Login } from "../vault/items.ts";
 
 export type Finding = {
   id: string;
   name: string;
+  note: string;
   masked_username: string;
   folder: string | null;
   strength: string;
@@ -14,25 +15,33 @@ export type Finding = {
   recommendation: "change";
 };
 
-const WEAK = new Set(["VeryWeak", "Weak"]);
+const NOT_STRONG = new Set(["VeryWeak", "Weak", "Moderate"]);
 
-export function criticalFindings(critical: CriticalItem[], logins: Login[]): Finding[] {
+type FindingEntry = { item: ImportantItem; login: Login };
+type MaybeFindingEntry = { item: ImportantItem; login: Login | undefined };
+
+function isFindingEntry(entry: MaybeFindingEntry): entry is FindingEntry {
+  return entry.login !== undefined && NOT_STRONG.has(entry.login.strength);
+}
+
+function toFinding({ item, login }: FindingEntry): Finding {
+  return {
+    id: login.id,
+    name: login.name,
+    note: item.note,
+    masked_username: login.masked_username,
+    folder: login.folder,
+    strength: login.strength,
+    age_days: login.age_days,
+    recommendation: "change",
+  };
+}
+
+export function criticalFindings(important: ImportantItem[], logins: Login[]): Finding[] {
   const byId = new Map(logins.map((login) => [login.id, login]));
-  const findings: Finding[] = [];
-  for (const item of critical) {
-    const login = byId.get(item.id);
-    if (!login) continue;
-    if (!WEAK.has(login.strength)) continue;
-    if (item.allowWeak) continue;
-    findings.push({
-      id: login.id,
-      name: login.name,
-      masked_username: login.masked_username,
-      folder: login.folder,
-      strength: login.strength,
-      age_days: login.age_days,
-      recommendation: "change",
-    });
-  }
-  return findings;
+
+  return important
+    .map((item) => ({ item, login: byId.get(item.id) }))
+    .filter(isFindingEntry)
+    .map(toFinding);
 }

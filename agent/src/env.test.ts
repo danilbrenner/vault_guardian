@@ -50,7 +50,7 @@ test("MCP_BASE_URL is required and becomes the streamable HTTP endpoint", () => 
   assert.equal(mcpEndpoint({ MCP_BASE_URL: "https://vault.internal" }), "https://vault.internal/mcp");
 });
 
-test("runtime dependencies are grammY, the AI SDK, and its OpenAI and MCP clients", () => {
+test("runtime dependencies are grammY, the AI SDK, its OpenAI and MCP clients, Papa Parse, and Zod", () => {
   const pkgPath = path.join(
     path.dirname(fileURLToPath(import.meta.url)),
     "..",
@@ -62,7 +62,7 @@ test("runtime dependencies are grammY, the AI SDK, and its OpenAI and MCP client
   };
   const deps: Record<string, string> = pkg.dependencies ?? {};
   const devDeps: Record<string, string> = pkg.devDependencies ?? {};
-  assert.deepEqual(Object.keys(deps).sort(), ["@ai-sdk/mcp", "@ai-sdk/openai", "ai", "grammy"]);
+  assert.deepEqual(Object.keys(deps).sort(), ["@ai-sdk/mcp", "@ai-sdk/openai", "ai", "grammy", "papaparse", "zod"]);
   assert.equal(typeof devDeps["dotenv"], "string");
   assert.equal(devDeps["dotenv-cli"], undefined);
   for (const name of [...Object.keys(deps), ...Object.keys(devDeps)]) {

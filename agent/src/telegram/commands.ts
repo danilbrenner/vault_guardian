@@ -7,8 +7,8 @@ export const COMMANDS: readonly BotCommand[] = [
   { command: "report", description: "Full report focused on critical items" },
   { command: "sync", description: "Force MCP cache refresh" },
   { command: "status", description: "Show MCP cache status" },
-  { command: "important", description: "Mark item as critical (by id or name)" },
-  { command: "forget", description: "Remove item from critical" },
+  { command: "important", description: "Mark item as important (by id)" },
+  { command: "forget", description: "Remove item from important" },
   { command: "start", description: "Start Vault Guardian" },
   { command: "help", description: "Show what Vault Guardian can do" },
 ];

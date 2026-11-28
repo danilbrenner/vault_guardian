@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
@@ -12,8 +12,8 @@ import { sessionFromCaller } from "../vault/client.ts";
 import type { Login } from "../vault/items.ts";
 import { loginsFromList } from "../vault/items.ts";
 import { criticalFindings } from "./findings.ts";
-import { deleteImportant, listImportant, upsertImportant } from "./store.ts";
-import { importantTools, resolve } from "./tools.ts";
+import { listImportant, saveImportant } from "./store.ts";
+import { importantTools } from "./tools.ts";
 
 test("IMPORTANT_PATH is required", () => {
   assert.throws(() => importantPath({}), ConfigError);
@@ -21,96 +21,96 @@ test("IMPORTANT_PATH is required", () => {
   assert.equal(importantPath({ IMPORTANT_PATH: " data/important.csv " }), "data/important.csv");
 });
 
-test("csv upsert, list, and delete round-trip without sqlite", async () => {
+test("csv read and full-list save round-trip without sqlite", async () => {
   const file = await tempFile();
   assert.deepEqual(await listImportant(file), []);
 
-  const first = await upsertImportant(file, { id: "gh", note: "work, \"main\"", allowWeak: false });
-  const second = await upsertImportant(file, { id: "mail", allowWeak: true });
-  assert.deepEqual(first, { id: "gh", note: "work, \"main\"", allowWeak: false });
-  assert.equal(second.allowWeak, true);
-
-  await upsertImportant(file, { id: "gh", allowWeak: true });
+  const first = await saveImportant(file, [
+    { id: "gh", note: "work, \"main\"" },
+    { id: "mail" },
+  ]);
+  assert.deepEqual(first, [
+    { id: "gh", note: "work, \"main\"" },
+    { id: "mail", note: "" },
+  ]);
   const listed = await listImportant(file);
   assert.deepEqual(listed, [
-    { id: "gh", note: "work, \"main\"", allowWeak: true },
-    { id: "mail", note: "", allowWeak: true },
+    { id: "gh", note: "work, \"main\"" },
+    { id: "mail", note: "" },
   ]);
 
-  assert.equal(await deleteImportant(file, "mail"), true);
-  assert.equal(await deleteImportant(file, "missing"), false);
+  assert.deepEqual(await saveImportant(file, [{ id: "gh", note: "personal" }]), [
+    { id: "gh", note: "personal" },
+  ]);
   assert.deepEqual(await listImportant(file), [
-    { id: "gh", note: "work, \"main\"", allowWeak: true },
+    { id: "gh", note: "personal" },
   ]);
 
   const text = await readFile(file, "utf8");
-  assert.match(text, /^id,note,allow_weak\n/);
+  assert.match(text, /^id,note\n/);
+  assert.match(text, /gh,personal/);
   assert.equal(text.includes("pwned_count"), false);
   assert.equal(text.includes("SQLite"), false);
+  assert.deepEqual(await saveImportant(file, []), []);
+  assert.deepEqual(await listImportant(file), []);
   await rm(file, { force: true });
 });
 
-test("concurrent upserts both persist", async () => {
+test("full-list save rejects duplicate ids without changing the store", async () => {
   const file = await tempFile();
-  await Promise.all([
-    upsertImportant(file, { id: "a", note: "one" }),
-    upsertImportant(file, { id: "b", note: "two" }),
-  ]);
-  const ids = (await listImportant(file)).map((item) => item.id).sort();
-  assert.deepEqual(ids, ["a", "b"]);
+  await saveImportant(file, [{ id: "gh" }]);
+  await assert.rejects(
+    () => saveImportant(file, [{ id: "mail" }, { id: "mail" }]),
+    /ids must be unique/,
+  );
+  assert.deepEqual(await listImportant(file), [{ id: "gh", note: "" }]);
   await rm(file, { force: true });
 });
 
-test("allow_weak suppresses strength-only findings and age is not a finding", () => {
-  const critical = [
-    { id: "weak", note: "", allowWeak: false },
-    { id: "allowed", note: "", allowWeak: true },
-    { id: "old", note: "", allowWeak: false },
-    { id: "gone", note: "", allowWeak: false },
+test("unsupported CSV headers are rejected", async () => {
+  const file = await tempFile();
+  await writeFile(file, "id,extra\ngh,unexpected\n", "utf8");
+
+  await assert.rejects(() => listImportant(file), /important CSV header is invalid/);
+  await rm(file, { force: true });
+});
+
+test("concurrent full saves leave one intact snapshot", async () => {
+  const file = await tempFile();
+  await saveImportant(file, [{ id: "initial" }]);
+  await Promise.all([
+    saveImportant(file, [{ id: "a" }]),
+    saveImportant(file, [{ id: "b" }]),
+  ]);
+  const result = await listImportant(file);
+  assert.ok(
+    JSON.stringify(result) === JSON.stringify([{ id: "a", note: "" }])
+      || JSON.stringify(result) === JSON.stringify([{ id: "b", note: "" }]),
+  );
+  await rm(file, { force: true });
+});
+
+test("strength below Strong is a finding and age is not a finding", () => {
+  const important = [
+    { id: "weak", note: "personal email" },
+    { id: "moderate", note: "" },
+    { id: "old", note: "" },
+    { id: "gone", note: "" },
   ];
   const logins = [
     login({ id: "weak", name: "GitHub", strength: "Weak", age_days: 640 }),
-    login({ id: "allowed", name: "Mail", strength: "VeryWeak", age_days: 900 }),
+    login({ id: "moderate", name: "Mail", strength: "Moderate", age_days: 900 }),
     login({ id: "old", name: "Bank", strength: "Strong", age_days: 2000 }),
     login({ id: "other", name: "News", strength: "VeryWeak", age_days: 10 }),
   ];
-  const findings = criticalFindings(critical, logins);
-  assert.deepEqual(findings, [{
-    id: "weak",
-    name: "GitHub",
-    masked_username: "d***l@gmail.com",
-    folder: null,
-    strength: "Weak",
-    age_days: 640,
-    recommendation: "change",
-  }]);
+  const findings = criticalFindings(important, logins);
+  assert.deepEqual(findings.map((finding) => finding.id), ["weak", "moderate"]);
+  assert.equal(findings[0]?.note, "personal email");
+  assert.equal(findings[0]?.strength, "Weak");
+  assert.equal(findings[0]?.age_days, 640);
   assert.equal(JSON.stringify(findings).includes("pwned_count"), false);
   assert.equal(findings.some((finding) => finding.id === "other"), false);
   assert.equal(findings.some((finding) => finding.id === "old"), false);
-  assert.equal(findings.some((finding) => finding.id === "allowed"), false);
-});
-
-test("a name or id is resolved through the vault client", async () => {
-  const calls: string[] = [];
-  const github = login({ id: "gh-id", name: "GitHub" });
-  const session = sessionFromCaller({
-    tools: async () => ({}),
-    callTool: async (args) => {
-      calls.push(args.name);
-      return { structuredContent: { items: [github, login({ id: "other", name: "Other" })] } };
-    },
-    close: async () => {},
-  });
-  assert.equal((await resolve(" github ", session)).id, "gh-id");
-  assert.equal((await resolve("gh-id", session)).id, "gh-id");
-  assert.deepEqual(calls, ["list_items", "list_items"]);
-  await assert.rejects(() => resolve("missing", session), /no item matches/);
-  await assert.rejects(
-    () => resolve("Twin", {
-      listItems: async () => [login({ id: "1", name: "Twin" }), login({ id: "2", name: "twin" })],
-    }),
-    /multiple items/,
-  );
 });
 
 test("list_items payload drops password fields", () => {
@@ -139,7 +139,7 @@ test("list_items payload drops password fields", () => {
   assert.deepEqual(loginsFromList({ structuredContent: { items: null } }), []);
 });
 
-test("important tools upsert, delete, and list through the vault client", async () => {
+test("important tools save and read the full list", async () => {
   const file = await tempFile();
   const calls: string[] = [];
   const session = sessionFromCaller({
@@ -160,26 +160,46 @@ test("important tools upsert, delete, and list through the vault client", async 
   const tools = importantTools(file, session);
   assert.deepEqual(Object.keys(tools).sort(), [
     "critical_findings",
-    "delete_important",
     "list_important",
-    "upsert_important",
+    "save_important",
   ]);
 
-  const marked = await tools.upsert_important?.execute?.({ query: "GitHub", note: "work" }, toolOptions());
-  assert.deepEqual(marked, { id: "gh-id", name: "GitHub", note: "work", allow_weak: false });
+  await assert.rejects(async () => {
+    await tools.save_important?.execute?.({
+      items: [{ id: "gh-id" }, { id: "GitHub" }],
+    }, toolOptions());
+  }, /no vault item has id/);
+  assert.deepEqual(await listImportant(file), []);
+  const marked = await tools.save_important?.execute?.({
+    items: [
+      { id: "gh-id", note: "shared work account" },
+      { id: "news" },
+    ],
+  }, toolOptions());
+  assert.deepEqual(marked, { items: [{ id: "gh-id", note: "shared work account" }, { id: "news", note: "" }] });
   const listed = await tools.list_important?.execute?.({}, toolOptions());
-  assert.deepEqual(listed, { items: [{ id: "gh-id", note: "work", allow_weak: false }] });
+  assert.deepEqual(listed, {
+    items: [
+      { id: "gh-id", note: "shared work account" },
+      { id: "news", note: "" },
+    ],
+  });
 
   const findings = await tools.critical_findings?.execute?.({}, toolOptions()) as {
-    findings: Array<{ id: string; age_days: number }>;
+    findings: Array<{ id: string; note: string; age_days: number }>;
   };
-  assert.deepEqual(findings.findings.map((finding) => finding.id), ["gh-id"]);
+  assert.deepEqual(findings.findings.map((finding) => finding.id), ["gh-id", "news"]);
+  assert.equal(findings.findings[0]?.note, "shared work account");
   assert.equal(findings.findings[0]?.age_days, 12);
-  assert.equal(JSON.stringify(findings).includes("news"), false);
 
-  const forgotten = await tools.delete_important?.execute?.({ query: "gh-id" }, toolOptions());
-  assert.deepEqual(forgotten, { id: "gh-id", name: "GitHub", removed: true });
-  assert.equal(calls.every((name) => name === "list_items"), true);
+  const replaced = await tools.save_important?.execute?.({
+    items: [{ id: "gh-id", note: "updated note" }],
+  }, toolOptions());
+  assert.deepEqual(replaced, { items: [{ id: "gh-id", note: "updated note" }] });
+  assert.deepEqual(await listImportant(file), [{ id: "gh-id", note: "updated note" }]);
+  const cleared = await tools.save_important?.execute?.({ items: [] }, toolOptions());
+  assert.deepEqual(cleared, { items: [] });
+  assert.deepEqual(calls, ["list_items", "list_items", "list_items", "list_items"]);
   await rm(file, { force: true });
 });
 
@@ -246,8 +266,9 @@ test("entrypoint exposes important tools beside vault tools", async () => {
   });
   const names = Object.keys(requests[0]?.tools ?? {}).sort();
   assert.equal(names.includes("list_items"), true);
-  assert.equal(names.includes("upsert_important"), true);
-  assert.equal(names.includes("delete_important"), true);
+  assert.equal(names.includes("save_important"), true);
+  assert.equal(names.includes("add_important"), false);
+  assert.equal(names.includes("delete_important"), false);
   assert.equal(names.includes("list_important"), true);
   assert.equal(names.includes("critical_findings"), true);
   const rows = await listImportant(file);

@@ -197,33 +197,30 @@ Usernames are masked before leaving the MCP (e.g. `d***l@gmail.com`).
 
 ### 4.2 Memory
 
-Simple persistent store (SQLite or JSON file) containing critical items:
+Simple persistent CSV store containing important item ids:
 
-```json
-{
-  "critical": [
-    {
-      "id": "string",
-      "note": "string (optional)",
-      "allow_weak": false
-    }
-  ]
-}
+```csv
+id,note
+string,optional string
 ```
 
-- Critical items are explicitly marked by the user.
-- The agent always reports problems for critical items (no “already told you” suppression).
-- User can remove an item from critical or mark it `allow_weak`.
+- Important items are explicitly marked by the user.
+- The model reads and saves the complete list; saving replaces the prior list in one write, and an empty list clears it.
+- Notes are optional, non-secret context and are exposed to the model with important items and findings.
+- When saving, the model preserves notes for entries it keeps.
+- Password strength below Strong is a finding; there is no per-item override.
+- The agent always reports problems for important items (no “already told you” suppression).
+- User can remove an item from the important list.
 
 ### 4.3 Telegram Commands
 
 | Command          | Description                                      |
 |------------------|--------------------------------------------------|
-| `/report`        | Full report focused on critical items            |
+| `/report`        | Full report focused on important items            |
 | `/sync`          | Force MCP cache refresh                          |
 | `/status`        | Show MCP cache status                            |
-| `/important`     | Mark item as critical (by id or name)            |
-| `/forget`        | Remove item from critical                        |
+| `/important`     | Mark one or more items as important              |
+| `/forget`        | Remove one or more items from important          |
 | Free-form text   | Natural language questions about the vault       |
 
 ### 4.4 Report Format
