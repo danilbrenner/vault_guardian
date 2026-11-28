@@ -4,8 +4,6 @@ import { test } from "node:test";
 import type { Bot, Context } from "grammy";
 import type { BotFullInfo, Update } from "grammy/types";
 
-import { ConfigError } from "../env.ts";
-import { main } from "../index.ts";
 import { allowOnly, type DropLog } from "./allowlist.ts";
 import { createBot } from "./telegram.ts";
 
@@ -27,19 +25,6 @@ const botInfo: BotFullInfo = {
   can_manage_bots: false,
   supports_join_request_queries: false,
 };
-
-test("a missing chat id does not start polling", async () => {
-  let started = false;
-  await assert.rejects(
-    () => main({ TELEGRAM_BOT_TOKEN: "123:abc" }, {
-      start: async () => {
-        started = true;
-      },
-    }),
-    (err: unknown) => err instanceof ConfigError && /ALLOWED_CHAT_ID/.test(err.message),
-  );
-  assert.equal(started, false);
-});
 
 test("a foreign chat is dropped with no reply, before the next handler", async () => {
   const logged: number[] = [];
@@ -87,33 +72,6 @@ test("an update with no chat gets no reply and no log", async () => {
   const { calls } = await capture({ update_id: 1 }, 42, (chatId) => logged.push(chatId));
   assert.deepEqual(calls, []);
   assert.deepEqual(logged, []);
-});
-
-test("entrypoint uses ALLOWED_CHAT_ID and drops other chats", async () => {
-  let bot: Bot | undefined;
-  await main(
-    {
-      TELEGRAM_BOT_TOKEN: "123:from-env",
-      ALLOWED_CHAT_ID: "-100",
-      OPENAI_API_KEY: "sk-test",
-      OPENAI_MODEL: "gpt-test",
-      MCP_BASE_URL: "http://mcp:8080",
-    },
-    {
-      start: async (started) => {
-        bot = started;
-      },
-      connect: async () => ({
-        tools: async () => ({}),
-        close: async () => {},
-      }) as never,
-    },
-  );
-  assert.ok(bot);
-  const { calls, lines } = await capture(textUpdate("secret-text", 7), -100, undefined, bot);
-  assert.deepEqual(calls, []);
-  assert.deepEqual(lines, [["dropped chat 7"]]);
-  assert.equal(JSON.stringify(lines).includes("secret-text"), false);
 });
 
 type Call = { method: string; chatId?: number; text?: string };

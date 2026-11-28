@@ -4,7 +4,7 @@ import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { allowedChatId, ConfigError, openaiApiKey, openaiModel, telegramToken } from "./env.ts";
+import { allowedChatId, ConfigError, mcpEndpoint, openaiApiKey, openaiModel, telegramToken } from "./env.ts";
 
 test("TELEGRAM_BOT_TOKEN is required and trimmed", () => {
   assert.throws(() => telegramToken({}), ConfigError);
@@ -29,6 +29,27 @@ test("a non-integer or out-of-range id fails closed", () => {
   );
 });
 
+test("OPENAI_API_KEY and OPENAI_MODEL are required and trimmed", () => {
+  assert.throws(() => openaiApiKey({}), ConfigError);
+  assert.throws(() => openaiApiKey({ OPENAI_API_KEY: "   " }), ConfigError);
+  assert.throws(() => openaiModel({ OPENAI_API_KEY: "sk-test" }), ConfigError);
+  assert.throws(() => openaiModel({ OPENAI_MODEL: "  " }), ConfigError);
+  assert.equal(openaiApiKey({ OPENAI_API_KEY: " sk-test " }), "sk-test");
+  assert.equal(openaiModel({ OPENAI_MODEL: " gpt-test " }), "gpt-test");
+});
+
+test("MCP_BASE_URL is required and becomes the streamable HTTP endpoint", () => {
+  assert.throws(() => mcpEndpoint({}), ConfigError);
+  assert.throws(() => mcpEndpoint({ MCP_BASE_URL: "  " }), ConfigError);
+  assert.throws(() => mcpEndpoint({ MCP_BASE_URL: "not-a-url" }), ConfigError);
+  assert.throws(() => mcpEndpoint({ MCP_BASE_URL: "ftp://mcp" }), ConfigError);
+  assert.throws(() => mcpEndpoint({ MCP_BASE_URL: "http://user:secret@mcp:8080" }), ConfigError);
+  assert.throws(() => mcpEndpoint({ MCP_BASE_URL: "http://mcp:8080/mcp" }), ConfigError);
+  assert.throws(() => mcpEndpoint({ MCP_BASE_URL: "http://mcp:8080?token=1" }), ConfigError);
+  assert.equal(mcpEndpoint({ MCP_BASE_URL: " http://mcp:8080/ " }), "http://mcp:8080/mcp");
+  assert.equal(mcpEndpoint({ MCP_BASE_URL: "https://vault.internal" }), "https://vault.internal/mcp");
+});
+
 test("runtime dependencies are grammY, the AI SDK, and its OpenAI and MCP clients", () => {
   const pkgPath = path.join(
     path.dirname(fileURLToPath(import.meta.url)),
@@ -47,6 +68,4 @@ test("runtime dependencies are grammY, the AI SDK, and its OpenAI and MCP client
   for (const name of [...Object.keys(deps), ...Object.keys(devDeps)]) {
     assert.equal(/telegraf|node-telegram-bot-api|anthropic|langchain/i.test(name), false, name);
   }
-  assert.equal(openaiApiKey({ OPENAI_API_KEY: "sk-test" }), "sk-test");
-  assert.equal(openaiModel({ OPENAI_MODEL: "gpt-test" }), "gpt-test");
 });

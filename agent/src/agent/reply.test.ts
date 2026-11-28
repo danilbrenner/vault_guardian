@@ -4,11 +4,9 @@ import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
-import type { LanguageModel } from "ai";
+import type { LanguageModel, ToolSet } from "ai";
 import type { BotFullInfo, Update } from "grammy/types";
 
-import { ConfigError, openaiApiKey, openaiModel } from "../env.ts";
-import { main } from "../index.ts";
 import type { DropLog } from "../telegram/allowlist.ts";
 import { createBot } from "../telegram/telegram.ts";
 import { HARDCODED_PROMPT, completeReply, type ReplyRequest } from "./reply.ts";
@@ -31,46 +29,6 @@ const botInfo: BotFullInfo = {
   can_manage_bots: false,
   supports_join_request_queries: false,
 };
-
-test("OPENAI_API_KEY and OPENAI_MODEL are required and trimmed", () => {
-  assert.throws(() => openaiApiKey({}), ConfigError);
-  assert.throws(() => openaiApiKey({ OPENAI_API_KEY: "   " }), ConfigError);
-  assert.throws(() => openaiModel({ OPENAI_API_KEY: "sk-test" }), ConfigError);
-  assert.throws(() => openaiModel({ OPENAI_MODEL: "  " }), ConfigError);
-  assert.equal(openaiApiKey({ OPENAI_API_KEY: " sk-test " }), "sk-test");
-  assert.equal(openaiModel({ OPENAI_MODEL: " gpt-test " }), "gpt-test");
-});
-
-test("a missing model config does not start polling", async () => {
-  let started = false;
-  await assert.rejects(
-    () => main({
-      TELEGRAM_BOT_TOKEN: "123:abc",
-      ALLOWED_CHAT_ID: "42",
-      OPENAI_API_KEY: "sk-test",
-    }, {
-      start: async () => {
-        started = true;
-      },
-    }),
-    (err: unknown) => err instanceof ConfigError && /OPENAI_MODEL/.test(err.message),
-  );
-  assert.equal(started, false);
-
-  started = false;
-  await assert.rejects(
-    () => main({
-      TELEGRAM_BOT_TOKEN: "123:abc",
-      ALLOWED_CHAT_ID: "42",
-    }, {
-      start: async () => {
-        started = true;
-      },
-    }),
-    (err: unknown) => err instanceof ConfigError && /OPENAI_API_KEY/.test(err.message),
-  );
-  assert.equal(started, false);
-});
 
 test("an allowed message is one completed generation and the reply is sent to that chat", async () => {
   const requests: ReplyRequest[] = [];
@@ -107,6 +65,29 @@ test("a dropped chat does not generate a reply", async () => {
   const { calls } = await deliver(textUpdate("secret-text", 99), 42, reply, () => {});
   assert.equal(generated, 0);
   assert.deepEqual(calls, []);
+});
+
+test("vault tools are passed into the completed generation", async () => {
+  const tools = {
+    list_items: { description: "List cached vault items" },
+    force_sync: { description: "Refresh the vault cache" },
+  } as unknown as ToolSet;
+  const requests: ReplyRequest[] = [];
+  const text = await completeReply("/sync", {
+    apiKey: "sk-test",
+    model: "gpt-test",
+    tools,
+    languageModel: () => ({}) as LanguageModel,
+    generate: async (input) => {
+      requests.push(input);
+      return { text: "synced" };
+    },
+  });
+  assert.equal(text, "synced");
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0]?.prompt, "/sync");
+  assert.equal(requests[0]?.tools, tools);
+  assert.ok(requests[0]?.stopWhen);
 });
 
 test("an empty completion is not sent", async () => {

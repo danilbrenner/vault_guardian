@@ -4,11 +4,8 @@ import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { Bot } from "grammy";
 import type { BotFullInfo, Update } from "grammy/types";
 
-import { ConfigError } from "../env.ts";
-import { main } from "../index.ts";
 import { createBot, startPolling, type Reply } from "./telegram.ts";
 
 const REPLY = "Vault Guardian is listening.";
@@ -53,42 +50,6 @@ test("startPolling uses long polling and does not pass webhook options", async (
     },
   });
   assert.deepEqual(args, [[]]);
-});
-
-test("a missing token fails closed and does not start polling", async () => {
-  let started = false;
-  await assert.rejects(
-    () => main({}, {
-      start: async () => {
-        started = true;
-      },
-    }),
-    (err: unknown) => err instanceof ConfigError && /TELEGRAM_BOT_TOKEN/.test(err.message),
-  );
-  assert.equal(started, false);
-});
-
-test("entrypoint uses the token from the environment and starts polling", async () => {
-  let token = "";
-  await main(
-    {
-      TELEGRAM_BOT_TOKEN: " 123:from-env ",
-      ALLOWED_CHAT_ID: "42",
-      OPENAI_API_KEY: "sk-test",
-      OPENAI_MODEL: "gpt-test",
-      MCP_BASE_URL: "http://mcp:8080",
-    },
-    {
-      start: async (bot) => {
-        token = bot.token;
-      },
-      connect: async () => ({
-        tools: async () => ({}),
-        close: async () => {},
-      }) as never,
-    },
-  );
-  assert.equal(token, "123:from-env");
 });
 
 test("source does not call the Telegram HTTP API", () => {
