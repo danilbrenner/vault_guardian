@@ -191,7 +191,7 @@ test("entrypoint exposes vault tools and does not add a command handler", async 
     languageModel: () => ({}) as LanguageModel,
     start: async (bot) => {
       const { calls } = await deliver(bot, commandUpdate("/status", 42));
-      assert.deepEqual(calls, [{ method: "sendMessage", chatId: 42, text: "locked" }]);
+      assert.deepEqual(calls, answered(42, "locked"));
     },
   });
   assert.equal(endpoint, "http://mcp:8080/mcp");
@@ -245,6 +245,24 @@ function fakeSession() {
 
 type Call = { method: string; chatId?: number; text?: string };
 
+function recordedText(payload: object): string | undefined {
+  if ("text" in payload && payload.text != null) return String(payload.text);
+  if (!("reaction" in payload) || !Array.isArray(payload.reaction)) return undefined;
+  const first: unknown = payload.reaction[0];
+  if (first !== null && typeof first === "object" && "emoji" in first && typeof first.emoji === "string") {
+    return first.emoji;
+  }
+  return undefined;
+}
+
+function answered(chatId: number, text: string): Call[] {
+  return [
+    { method: "setMessageReaction", chatId, text: "👀" },
+    { method: "sendMessage", chatId, text },
+    { method: "setMessageReaction", chatId, text: "👍" },
+  ];
+}
+
 async function deliver(
   bot: ReturnType<typeof createBot>,
   update: Update,
@@ -253,7 +271,7 @@ async function deliver(
   const calls: Call[] = [];
   bot.api.config.use(async (_prev, method, payload) => {
     const chatId = "chat_id" in payload ? Number(payload.chat_id) : undefined;
-    const text = "text" in payload ? String(payload.text) : undefined;
+    const text = recordedText(payload);
     calls.push({ method, chatId, text });
     return {
       ok: true,
@@ -290,7 +308,7 @@ async function capture(
     const calls: Call[] = [];
     bot.api.config.use(async (_prev, method, payload) => {
       const chatId = "chat_id" in payload ? Number(payload.chat_id) : undefined;
-      const text = "text" in payload ? String(payload.text) : undefined;
+      const text = recordedText(payload);
       calls.push({ method, chatId, text });
       const result = method === "sendMessage"
         ? {

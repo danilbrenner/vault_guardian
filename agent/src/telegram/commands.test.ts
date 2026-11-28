@@ -98,7 +98,7 @@ test("a command is an ordinary message sent to the agent", async () => {
   };
   for (const text of ["/report", "/sync", "/status", "/important GitHub", "/forget github", "/start", "/help"]) {
     const { calls } = await deliver(textUpdate(text, 42), reply);
-    assert.deepEqual(calls, [{ method: "sendMessage", chatId: 42, text: `heard ${text}` }]);
+    assert.deepEqual(calls, answered(42, `heard ${text}`));
   }
   assert.deepEqual(seen, [
     "/report",
@@ -124,13 +124,31 @@ test("there is no command dispatcher or stub handler", () => {
 
 type Call = { method: string; chatId?: number; text?: string };
 
+function recordedText(payload: object): string | undefined {
+  if ("text" in payload && payload.text != null) return String(payload.text);
+  if (!("reaction" in payload) || !Array.isArray(payload.reaction)) return undefined;
+  const first: unknown = payload.reaction[0];
+  if (first !== null && typeof first === "object" && "emoji" in first && typeof first.emoji === "string") {
+    return first.emoji;
+  }
+  return undefined;
+}
+
+function answered(chatId: number, text: string): Call[] {
+  return [
+    { method: "setMessageReaction", chatId, text: "👀" },
+    { method: "sendMessage", chatId, text },
+    { method: "setMessageReaction", chatId, text: "👍" },
+  ];
+}
+
 async function deliver(update: Update, reply: Reply): Promise<{ calls: Call[] }> {
   const bot = createBot("123:test", { allowedChatId: 42, reply });
   bot.botInfo = botInfo;
   const calls: Call[] = [];
   bot.api.config.use(async (_prev, method, payload) => {
     const chatId = "chat_id" in payload ? Number(payload.chat_id) : undefined;
-    const text = "text" in payload ? String(payload.text) : undefined;
+    const text = recordedText(payload);
     calls.push({ method, chatId, text });
     return {
       ok: true,

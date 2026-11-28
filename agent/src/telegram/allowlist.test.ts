@@ -57,7 +57,7 @@ test("the allowed chat is answered and not logged", async () => {
   assert.deepEqual(logged, []);
 
   const { calls, lines } = await capture(textUpdate("hello", 42), 42);
-  assert.deepEqual(calls, [{ method: "sendMessage", chatId: 42, text: "Vault Guardian is listening." }]);
+  assert.deepEqual(calls, answered(42, "Vault Guardian is listening."));
   assert.deepEqual(lines, []);
 });
 
@@ -75,6 +75,24 @@ test("an update with no chat gets no reply and no log", async () => {
 });
 
 type Call = { method: string; chatId?: number; text?: string };
+
+function recordedText(payload: object): string | undefined {
+  if ("text" in payload && payload.text != null) return String(payload.text);
+  if (!("reaction" in payload) || !Array.isArray(payload.reaction)) return undefined;
+  const first: unknown = payload.reaction[0];
+  if (first !== null && typeof first === "object" && "emoji" in first && typeof first.emoji === "string") {
+    return first.emoji;
+  }
+  return undefined;
+}
+
+function answered(chatId: number, text: string): Call[] {
+  return [
+    { method: "setMessageReaction", chatId, text: "👀" },
+    { method: "sendMessage", chatId, text },
+    { method: "setMessageReaction", chatId, text: "👍" },
+  ];
+}
 
 async function capture(
   update: Update,
@@ -97,7 +115,7 @@ async function capture(
     const calls: Call[] = [];
     bot.api.config.use(async (_prev, method, payload) => {
       const chatId = "chat_id" in payload ? Number(payload.chat_id) : undefined;
-      const text = "text" in payload ? String(payload.text) : undefined;
+      const text = recordedText(payload);
       calls.push({ method, chatId, text });
       const result = method === "sendMessage"
         ? {

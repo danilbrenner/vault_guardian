@@ -53,7 +53,7 @@ test("an allowed message is one completed generation and the reply is sent to th
   assert.equal(requests[0]?.instructions, HARDCODED_PROMPT);
   assert.deepEqual(models, [{ apiKey: "sk-test", model: "gpt-test" }]);
   assert.equal(JSON.stringify(requests).includes("sk-test"), false);
-  assert.deepEqual(calls, [{ method: "sendMessage", chatId: 42, text: "GitHub is weak." }]);
+  assert.deepEqual(calls, answered(42, "GitHub is weak."));
 });
 
 test("a dropped chat does not generate a reply", async () => {
@@ -132,6 +132,24 @@ test("model calls go through the AI SDK and the OpenAI provider", () => {
 
 type Call = { method: string; chatId?: number; text?: string };
 
+function recordedText(payload: object): string | undefined {
+  if ("text" in payload && payload.text != null) return String(payload.text);
+  if (!("reaction" in payload) || !Array.isArray(payload.reaction)) return undefined;
+  const first: unknown = payload.reaction[0];
+  if (first !== null && typeof first === "object" && "emoji" in first && typeof first.emoji === "string") {
+    return first.emoji;
+  }
+  return undefined;
+}
+
+function answered(chatId: number, text: string): Call[] {
+  return [
+    { method: "setMessageReaction", chatId, text: "👀" },
+    { method: "sendMessage", chatId, text },
+    { method: "setMessageReaction", chatId, text: "👍" },
+  ];
+}
+
 async function deliver(
   update: Update,
   allowed: number,
@@ -143,7 +161,7 @@ async function deliver(
   const calls: Call[] = [];
   bot.api.config.use(async (_prev, method, payload) => {
     const chatId = "chat_id" in payload ? Number(payload.chat_id) : undefined;
-    const text = "text" in payload ? String(payload.text) : undefined;
+    const text = recordedText(payload);
     calls.push({ method, chatId, text });
     return {
       ok: true,

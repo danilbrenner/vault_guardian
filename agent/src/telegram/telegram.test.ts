@@ -31,12 +31,12 @@ const botInfo: BotFullInfo = {
 
 test("a text update is received and answered with one reply", { timeout: 2_000 }, async () => {
   const { calls } = await deliver(textUpdate("hello", 42));
-  assert.deepEqual(calls, [{ method: "sendMessage", chatId: 42, text: REPLY }]);
+  assert.deepEqual(calls, answered(42, REPLY));
 });
 
 test("a command is an ordinary message, not a separate handler", { timeout: 2_000 }, async () => {
   const { calls } = await deliver(textUpdate("/start", 7));
-  assert.deepEqual(calls, [{ method: "sendMessage", chatId: 7, text: REPLY }]);
+  assert.deepEqual(calls, answered(7, REPLY));
 });
 
 test("startPolling uses long polling and does not pass webhook options", async () => {
@@ -65,6 +65,24 @@ test("source does not call the Telegram HTTP API", () => {
 
 type Call = { method: string; chatId?: number; text?: string };
 
+function recordedText(payload: object): string | undefined {
+  if ("text" in payload && payload.text != null) return String(payload.text);
+  if (!("reaction" in payload) || !Array.isArray(payload.reaction)) return undefined;
+  const first: unknown = payload.reaction[0];
+  if (first !== null && typeof first === "object" && "emoji" in first && typeof first.emoji === "string") {
+    return first.emoji;
+  }
+  return undefined;
+}
+
+function answered(chatId: number, text: string): Call[] {
+  return [
+    { method: "setMessageReaction", chatId, text: "👀" },
+    { method: "sendMessage", chatId, text },
+    { method: "setMessageReaction", chatId, text: "👍" },
+  ];
+}
+
 async function deliver(
   update: Update,
   reply: Reply = async () => REPLY,
@@ -76,7 +94,7 @@ async function deliver(
   const calls: Call[] = [];
   bot.api.config.use(async (_prev, method, payload) => {
     const chatId = "chat_id" in payload ? Number(payload.chat_id) : undefined;
-    const text = "text" in payload ? String(payload.text) : undefined;
+    const text = recordedText(payload);
     calls.push({ method, chatId, text });
     const result = method === "sendMessage"
       ? {
