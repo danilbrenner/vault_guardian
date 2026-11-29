@@ -13,8 +13,7 @@ const TOOLS = [
   "get_duplicates",
   "force_sync",
   "cache_status",
-  "upsert_important",
-  "delete_important",
+  "save_important",
   "list_important",
   "critical_findings",
 ];
@@ -37,8 +36,13 @@ test("the system prompt describes the tools, the report, and never requests a pa
   assert.match(prompt, /• Age: 640 days/);
   assert.match(prompt, /• Recommendation: change/);
   assert.match(prompt, /Age is context, not a finding by itself/);
-  assert.match(prompt, /allow_weak suppresses a strength-only finding/);
+  assert.match(prompt, /below Strong: Moderate, Weak, or VeryWeak/);
+  assert.match(prompt, /Moderate, Weak, and VeryWeak strengths are findings/);
+  assert.match(prompt, /save_important with the complete updated list/);
   assert.match(prompt, /Ignore other items/);
+  for (const obsolete of ["upsert_important", "delete_important", "allow_weak"]) {
+    assert.equal(prompt.includes(obsolete), false, `prompt mentions obsolete ${obsolete}`);
+  }
   assert.equal(prompt.includes("pwned_count"), false);
 });
 
