@@ -12,12 +12,14 @@ import { completeReply, type ReplyGenerate, type ReplyModel } from "./agent/repl
 import { allowedChatId, importantPath, mcpEndpoint, openaiApiKey, openaiModel, telegramToken } from "./env.ts";
 import { importantTools } from "./important/tools.ts";
 import { findingsStatePath, loadFindings, scheduleFromEnv, watchVault } from "./schedule/schedule.ts";
+import { registerShutdownSignals } from "./signals.ts";
 import { createBot, startPolling } from "./telegram/telegram.ts";
 import { shutdownAgentTelemetry, startAgentTelemetry } from "./telemetry.ts";
 import { connectVault, type VaultSession } from "./vault/client.ts";
 
 export type MainDeps = {
-  start?: (bot: Bot) => Promise<void>;
+  start?: (bot: Bot, shutdownSignal?: AbortSignal) => Promise<void>;
+  shutdownSignal?: AbortSignal;
   connect?: (endpoint: string) => Promise<VaultSession>;
   generate?: ReplyGenerate;
   languageModel?: ReplyModel;
@@ -63,7 +65,7 @@ export async function main(
       reply,
     }));
     stopSchedule = scheduled(bot).stop;
-    await start(bot);
+    await start(bot, deps.shutdownSignal);
   } finally {
     stopSchedule();
     await vault.close();
@@ -77,17 +79,22 @@ function isDirectRun(): boolean {
 }
 
 if (isDirectRun()) {
+  const shutdown = registerShutdownSignals();
   try {
     const telemetry = startAgentTelemetry();
-    main()
+    main(process.env, { shutdownSignal: shutdown.signal })
       .catch((err: unknown) => {
         const kind = err instanceof Error ? "Error" : "UnknownError";
         console.error(`agent: startup failed (${kind})`);
         process.exitCode = 1;
       })
-      .finally(() => shutdownAgentTelemetry(telemetry));
+      .finally(async () => {
+        await shutdownAgentTelemetry(telemetry);
+        shutdown.remove();
+      });
   } catch {
     console.error("agent: telemetry setup failed");
+    shutdown.remove();
     process.exitCode = 1;
   }
 }

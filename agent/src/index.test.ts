@@ -78,6 +78,24 @@ test("entrypoint uses the token from the environment and starts polling", async 
   assert.equal(token, "123:from-env");
 });
 
+test("entrypoint passes its shutdown signal to the polling lifecycle", async () => {
+  const controller = new AbortController();
+  let received: AbortSignal | undefined;
+  await main(readyEnv, {
+    shutdownSignal: controller.signal,
+    connect: async () => ({
+      tools: async () => ({}),
+      listItems: async () => [],
+      sync: async () => {},
+      close: async () => {},
+    }),
+    start: async (_bot, signal) => {
+      received = signal;
+    },
+  });
+  assert.equal(received, controller.signal);
+});
+
 test("a missing chat id does not start polling", async () => {
   let started = false;
   await assert.rejects(

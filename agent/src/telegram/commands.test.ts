@@ -66,6 +66,7 @@ test("commands are registered before long polling and are not webhook options", 
       order.push("start");
       startArgs.push(received);
     },
+    stop: () => {},
   });
   assert.deepEqual(order, ["register", "start"]);
   assert.deepEqual(startArgs, [[]]);
@@ -84,6 +85,7 @@ test("polling does not start when command registration fails", async () => {
       start: async () => {
         started = true;
       },
+      stop: () => {},
     }),
     /menu failed/,
   );

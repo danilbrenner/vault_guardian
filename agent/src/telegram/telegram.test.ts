@@ -159,8 +159,39 @@ test("startPolling uses long polling and does not pass webhook options", async (
     start: async (...received: unknown[]) => {
       args.push(received);
     },
+    stop: () => {},
   });
   assert.deepEqual(args, [[]]);
+});
+
+test("an aborted shutdown signal stops long polling and waits for it to finish", async () => {
+  const controller = new AbortController();
+  let resolveStart: (() => void) | undefined;
+  let started!: () => void;
+  const startCalled = new Promise<void>((resolve) => {
+    started = resolve;
+  });
+  let stopCalls = 0;
+  const polling = startPolling({
+    api: {
+      setMyCommands: async () => true,
+    },
+    start: () => {
+      started();
+      return new Promise<void>((resolve) => {
+        resolveStart = resolve;
+      });
+    },
+    stop: () => {
+      stopCalls += 1;
+      resolveStart?.();
+    },
+  }, controller.signal);
+
+  await startCalled;
+  controller.abort();
+  await polling;
+  assert.equal(stopCalls, 1);
 });
 
 test("source does not call the Telegram HTTP API", () => {

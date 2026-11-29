@@ -116,9 +116,21 @@ function beforeSurrogatePair(text: string, end: number): number {
   return end;
 }
 
-export function startPolling(bot: {
+export async function startPolling(bot: {
   api: { setMyCommands: (commands: readonly BotCommand[]) => Promise<true> };
   start: () => Promise<void>;
-}): Promise<void> {
-  return registerCommands(bot).then(() => bot.start());
+  stop: () => void;
+}, shutdownSignal?: AbortSignal): Promise<void> {
+  if (shutdownSignal?.aborted) return;
+  await registerCommands(bot);
+  if (shutdownSignal?.aborted) return;
+
+  const stop = () => bot.stop();
+  shutdownSignal?.addEventListener("abort", stop, { once: true });
+  try {
+    if (shutdownSignal?.aborted) stop();
+    await bot.start();
+  } finally {
+    shutdownSignal?.removeEventListener("abort", stop);
+  }
 }
