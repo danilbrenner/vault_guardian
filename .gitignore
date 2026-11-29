@@ -90,6 +90,7 @@ important.csv
 .env
 .env.*
 !.env.example
+/secrets/
 
 # IDEs and editors
 .idea/
