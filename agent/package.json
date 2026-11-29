@@ -8,7 +8,7 @@
   },
   "scripts": {
     "start": "npx dotenv run -- node src/index.ts",
-    "test": "npx dotenv run -- tsc --noEmit && npx dotenv run -- node --test src"
+    "test": "npx dotenv run -- tsc --noEmit && npx dotenv run -- node --test $(find src -type f -name '*.test.ts')"
   },
   "devDependencies": {
     "@types/node": "^26.6.11",
