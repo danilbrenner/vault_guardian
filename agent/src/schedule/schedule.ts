@@ -86,6 +86,7 @@ export function watchVault(options: {
   chatId: number;
   daily: string;
   weekly: string;
+  refresh: () => Promise<void>;
   findings: () => Promise<Finding[]>;
   stateFile: string;
   reply: (text: string) => Promise<string>;
@@ -97,6 +98,7 @@ export function watchVault(options: {
     daily: options.daily,
     weekly: options.weekly,
     runDaily: async () => {
+      await options.refresh();
       await runDaily({
         findings: options.findings,
         readState: () => readFindingsState(options.stateFile),
@@ -106,6 +108,7 @@ export function watchVault(options: {
       });
     },
     runWeekly: async () => {
+      await options.refresh();
       await runWeekly({ reply: options.reply, send });
     },
   });

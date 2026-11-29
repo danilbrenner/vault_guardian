@@ -210,6 +210,7 @@ test("entrypoint schedules before polling and stops after", async () => {
     connect: async () => ({
       tools: async () => ({}),
       listItems: async () => [],
+      sync: async () => {},
       close: async () => { order.push("close"); },
     }),
     schedule: () => {
@@ -224,6 +225,7 @@ test("entrypoint schedules before polling and stops after", async () => {
 test("the weekly run sends /report through the agent to the allowed chat", async () => {
   const state = await tempFile("important.csv.findings");
   const prompts: string[] = [];
+  const events: string[] = [];
   const sent: Array<{ chatId: number; text: string }> = [];
   let weeklyRun: (() => Promise<void>) | undefined;
   const handle = watchVault({
@@ -237,9 +239,11 @@ test("the weekly run sends /report through the agent to the allowed chat", async
     chatId: 42,
     daily: "0 8 * * *",
     weekly: "0 8 * * 1",
+    refresh: async () => { events.push("refresh"); },
     findings: async () => [],
     stateFile: state,
     reply: async (text) => {
+      events.push(text);
       prompts.push(text);
       return "weekly body";
     },
@@ -252,8 +256,36 @@ test("the weekly run sends /report through the agent to the allowed chat", async
   await waitFor(() => sent.length > 0);
   handle.stop();
   assert.deepEqual(prompts, ["/report"]);
+  assert.deepEqual(events, ["refresh", "/report"]);
   assert.deepEqual(sent, [{ chatId: 42, text: "weekly body" }]);
   assert.equal(await readFindingsState(state), null);
+  await rm(path.dirname(state), { recursive: true, force: true });
+});
+
+test("the daily check refreshes before reading findings", async () => {
+  const state = await tempFile("important.csv.findings");
+  const events: string[] = [];
+  let dailyRun: (() => Promise<void>) | undefined;
+  const handle = watchVault({
+    bot: { api: { sendMessage: async () => {} } },
+    chatId: 42,
+    daily: "0 8 * * *",
+    weekly: "0 8 * * 1",
+    refresh: async () => { events.push("refresh"); },
+    findings: async () => {
+      events.push("findings");
+      return [];
+    },
+    stateFile: state,
+    reply: async () => "unused",
+    schedule: (expression, run) => {
+      if (expression === "0 8 * * *") dailyRun = run;
+      return { stop: () => {} };
+    },
+  });
+  await dailyRun?.();
+  handle.stop();
+  assert.deepEqual(events, ["refresh", "findings"]);
   await rm(path.dirname(state), { recursive: true, force: true });
 });
 

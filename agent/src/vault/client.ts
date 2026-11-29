@@ -4,11 +4,12 @@
 import type { ToolSet } from "ai";
 import { createMCPClient } from "@ai-sdk/mcp";
 
-import { loginsFromList, type Login, type ToolResult } from "./items.ts";
+import { loginsFromList, readToolJson, type Login, type ToolResult } from "./items.ts";
 
 export type VaultSession = {
   tools: () => Promise<ToolSet>;
   listItems: () => Promise<Login[]>;
+  sync: () => Promise<void>;
   close: () => Promise<void>;
 };
 
@@ -49,6 +50,9 @@ export function sessionFromCaller(caller: ToolCaller): VaultSession {
     listItems: async () => loginsFromList(
       await caller.callTool({ name: "list_items", arguments: {} }) as ToolResult,
     ),
+    sync: async () => {
+      readToolJson(await caller.callTool({ name: "force_sync", arguments: {} }) as ToolResult);
+    },
     close: () => caller.close(),
   };
 }

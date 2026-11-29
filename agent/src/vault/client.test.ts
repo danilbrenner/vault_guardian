@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 
 import type { ToolSet } from "ai";
 
-import { connectVault } from "./client.ts";
+import { connectVault, sessionFromCaller } from "./client.ts";
 
 const FORBIDDEN = [
   "BW_CLIENTID",
@@ -27,7 +27,12 @@ test("connectVault uses streamable HTTP and does not follow redirects", async ()
   const seen: unknown[] = [];
   const session = await connectVault("http://mcp:8080/mcp", async (config) => {
     seen.push(config);
-    return fakeSession();
+    return {
+      tools: async () => ({ list_items: { description: "list" } }) as unknown as ToolSet,
+      listItems: async () => [],
+      sync: async () => {},
+      close: async () => {},
+    };
   });
   assert.equal(seen.length, 1);
   const config = seen[0] as {
@@ -41,7 +46,28 @@ test("connectVault uses streamable HTTP and does not follow redirects", async ()
   assert.equal(config.clientName, "vault-guardian");
   const tools = await session.tools();
   assert.deepEqual(Object.keys(tools), ["list_items"]);
+  await session.sync();
   await session.close();
+});
+
+test("session sync invokes force_sync and propagates MCP errors", async () => {
+  const toolCalls: string[] = [];
+  const session = sessionFromCaller({
+    tools: async () => ({}) as ToolSet,
+    callTool: async ({ name }) => {
+      toolCalls.push(name);
+      return { structuredContent: { synced_at: "2026-11-29T08:00:00Z", items_count: 1 } };
+    },
+    close: async () => {},
+  });
+  await session.sync();
+  assert.deepEqual(toolCalls, ["force_sync"]);
+  const failed = sessionFromCaller({
+    tools: async () => ({}) as ToolSet,
+    callTool: async () => ({ isError: true, content: [{ type: "text", text: "sync failed" }] }),
+    close: async () => {},
+  });
+  await assert.rejects(() => failed.sync(), /sync failed/);
 });
 
 test("the agent process does not read Bitwarden secrets or call the vault by hand", () => {
@@ -60,14 +86,6 @@ test("the agent process does not read Bitwarden secrets or call the vault by han
   assert.match(client, /createMCPClient/);
   assert.match(client, /type:\s*"http"/);
 });
-
-function fakeSession() {
-  return {
-    tools: async () => ({ list_items: { description: "list" } }) as unknown as ToolSet,
-    listItems: async () => [],
-    close: async () => {},
-  };
-}
 
 function walk(dir: string): string[] {
   const out: string[] = [];

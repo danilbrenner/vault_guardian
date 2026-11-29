@@ -70,6 +70,7 @@ test("entrypoint uses the token from the environment and starts polling", async 
       connect: async () => ({
         tools: async () => ({}),
         listItems: async () => [],
+        sync: async () => {},
         close: async () => {},
       }),
     },
@@ -108,6 +109,7 @@ test("entrypoint uses ALLOWED_CHAT_ID and drops other chats", async () => {
       connect: async () => ({
         tools: async () => ({}),
         listItems: async () => [],
+        sync: async () => {},
         close: async () => {},
       }),
     },
@@ -185,6 +187,7 @@ test("entrypoint exposes vault tools and does not add a command handler", async 
       return {
         tools: async () => tools,
         listItems: async () => [],
+        sync: async () => {},
         close: async () => {
           closed = true;
         },
@@ -230,6 +233,7 @@ test("a failed vault connection does not start polling and a failed start still 
           throw new Error("tools failed");
         },
         listItems: async () => [],
+        sync: async () => {},
         close: async () => {
           closed = true;
         },
@@ -247,6 +251,7 @@ function fakeSession() {
   return {
     tools: async () => ({ list_items: { description: "list" } }) as unknown as ToolSet,
     listItems: async () => [],
+    sync: async () => {},
     close: async () => {},
   };
 }

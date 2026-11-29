@@ -56,6 +56,7 @@ export async function main(
       chatId,
       daily: schedule.daily,
       weekly: schedule.weekly,
+      refresh: () => vault.sync(),
       findings: () => loadFindings(file, vault),
       stateFile: findingsStatePath(file),
       reply,
