@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
 	"strings"
 	"time"
@@ -25,7 +26,9 @@ type Result struct {
 
 // Runner execs one bw invocation.
 // args must not carry a master password or session key.
-// env is the complete child environment; it is not merged with the server process environment.
+// env is the child environment; it is not merged with the server process environment,
+// except that PATH is copied from the server when env does not define one. The bw
+// executable uses /usr/bin/env to locate Node, so its child process needs PATH.
 type Runner interface {
 	Run(ctx context.Context, args []string, env []string) (Result, error)
 }
@@ -41,7 +44,7 @@ func (e *ExitError) Error() string {
 }
 
 // ExecRunner runs the bw binary.
-// A nil environment is not inherited from the server process.
+// A nil environment is not inherited from the server process, except for PATH.
 type ExecRunner struct {
 	// Binary is the bw executable. Empty means "bw".
 	Binary string
@@ -67,7 +70,7 @@ func (r ExecRunner) Run(ctx context.Context, args []string, env []string) (Resul
 	defer cancel()
 
 	cmd := exec.CommandContext(ctx, r.binary(), append([]string{"--nointeraction"}, args...)...)
-	cmd.Env = env
+	cmd.Env = withPath(env)
 	cmd.Stdin = nil
 
 	var stdout, stderr bytes.Buffer
@@ -87,6 +90,15 @@ func (r ExecRunner) Run(ctx context.Context, args []string, env []string) (Resul
 		return res, &ExitError{ExitCode: res.ExitCode}
 	}
 	return res, err
+}
+
+func withPath(env []string) []string {
+	for _, entry := range env {
+		if strings.HasPrefix(entry, "PATH=") {
+			return env
+		}
+	}
+	return append(append([]string(nil), env...), "PATH="+os.Getenv("PATH"))
 }
 
 func (r ExecRunner) binary() string {

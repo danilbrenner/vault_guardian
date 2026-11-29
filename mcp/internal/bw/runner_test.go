@@ -50,6 +50,7 @@ func runHelper(mode string) {
 
 func TestExecRunnerUsesExplicitEnvAndNoInteraction(t *testing.T) {
 	t.Setenv("SENTINEL", "from-parent")
+	t.Setenv("PATH", "/test/bin")
 
 	runner := ExecRunner{Binary: os.Args[0], Timeout: 5 * time.Second}
 	res, err := runner.Run(context.Background(), []string{"--bw-runner-helper", "env", "status"}, []string{
@@ -70,13 +71,14 @@ func TestExecRunnerUsesExplicitEnvAndNoInteraction(t *testing.T) {
 	if strings.Join(got.Args, "\x00") != strings.Join(wantArgs, "\x00") {
 		t.Fatalf("args = %#v, want %#v", got.Args, wantArgs)
 	}
-	if strings.Join(got.Env, "\x00") != "ONLY=child" {
-		t.Fatalf("env = %#v, want only the child environment", got.Env)
+	if strings.Join(got.Env, "\x00") != "ONLY=child\x00PATH=/test/bin" {
+		t.Fatalf("env = %#v, want child env and PATH", got.Env)
 	}
 }
 
 func TestExecRunnerNilEnvDoesNotInherit(t *testing.T) {
 	t.Setenv("SENTINEL", "from-parent")
+	t.Setenv("PATH", "/test/bin")
 
 	runner := ExecRunner{Binary: os.Args[0], Timeout: 5 * time.Second}
 	res, err := runner.Run(context.Background(), []string{"--bw-runner-helper", "env"}, nil)
@@ -92,8 +94,29 @@ func TestExecRunnerNilEnvDoesNotInherit(t *testing.T) {
 	if err := json.Unmarshal(res.Stdout, &got); err != nil {
 		t.Fatalf("parse helper output: %v\n%s", err, res.Stdout)
 	}
-	if len(got.Env) != 0 {
-		t.Fatalf("env = %#v, want empty", got.Env)
+	if strings.Join(got.Env, "\x00") != "PATH=/test/bin" {
+		t.Fatalf("env = %#v, want only PATH", got.Env)
+	}
+}
+
+func TestExecRunnerPreservesExplicitPath(t *testing.T) {
+	t.Setenv("PATH", "/parent/bin")
+
+	runner := ExecRunner{Binary: os.Args[0], Timeout: 5 * time.Second}
+	res, err := runner.Run(context.Background(), []string{"--bw-runner-helper", "env"}, []string{
+		"PATH=/child/bin",
+	})
+	if err != nil {
+		t.Fatalf("run: %v\nstderr=%s", err, res.Stderr)
+	}
+	var got struct {
+		Env []string `json:"env"`
+	}
+	if err := json.Unmarshal(res.Stdout, &got); err != nil {
+		t.Fatalf("parse helper output: %v\n%s", err, res.Stdout)
+	}
+	if strings.Join(got.Env, "\x00") != "PATH=/child/bin" {
+		t.Fatalf("env = %#v, want explicit child PATH", got.Env)
 	}
 }
 
