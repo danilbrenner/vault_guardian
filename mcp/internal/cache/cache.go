@@ -15,6 +15,8 @@ import (
 	"golang.org/x/sync/singleflight"
 )
 
+const cleanupTimeout = 10 * time.Second
+
 // ErrNotFound is returned when the cache has no item with the requested id.
 var ErrNotFound = errors.New("item not found")
 
@@ -195,7 +197,9 @@ func (c *Cache) once(ctx context.Context) (items []bw.Login, err error) {
 		return nil, err
 	}
 	defer func() {
-		if closeErr := c.cli.Close(ctx); closeErr != nil && err == nil {
+		cleanupCtx, cancel := context.WithTimeout(context.Background(), cleanupTimeout)
+		defer cancel()
+		if closeErr := c.cli.Close(cleanupCtx); closeErr != nil && err == nil {
 			err = closeErr
 		}
 	}()

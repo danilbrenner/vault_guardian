@@ -2,10 +2,13 @@ package cache
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"bw-mcp/internal/bw"
 )
 
 func TestConcurrentMissesShareOneRefresh(t *testing.T) {
@@ -86,4 +89,44 @@ func TestForceSyncStillRefreshes(t *testing.T) {
 	if syncs := strings.Count(strings.Join(runner.calls, ","), "sync"); syncs != 2 {
 		t.Fatalf("syncs = %d, want 2; calls = %#v", syncs, runner.calls)
 	}
+}
+
+func TestCanceledRequestStillLocksAfterUnlock(t *testing.T) {
+	base := newScriptRunner(sampleItems())
+	ctx, cancel := context.WithCancel(context.Background())
+	runner := &cancelAfterItemsRunner{
+		runner: base,
+		cancel: cancel,
+	}
+	store := New(&bw.CLI{Runner: runner, DataDir: "/var/lib/bw"}, testSecrets(), time.Now)
+
+	_, _, err := store.ForceSync(ctx)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("error = %v, want context canceled", err)
+	}
+	if runner.lockContextErr != nil {
+		t.Fatalf("lock context error = %v, want an independent live context", runner.lockContextErr)
+	}
+	if calls := strings.Join(base.calls, ","); !strings.HasSuffix(calls, "list items,lock") {
+		t.Fatalf("calls = %#v, want lock after cancellation", base.calls)
+	}
+}
+
+type cancelAfterItemsRunner struct {
+	runner         *scriptRunner
+	cancel         context.CancelFunc
+	lockContextErr error
+}
+
+func (r *cancelAfterItemsRunner) Run(ctx context.Context, args []string, env []string) (bw.Result, error) {
+	command := strings.Join(args, " ")
+	result, err := r.runner.Run(ctx, args, env)
+	if command == "list items" && err == nil {
+		r.cancel()
+		return result, ctx.Err()
+	}
+	if command == "lock" {
+		r.lockContextErr = ctx.Err()
+	}
+	return result, err
 }
