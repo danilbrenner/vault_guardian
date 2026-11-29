@@ -39,6 +39,18 @@ services:
     networks:
       - guardian
 
+  otel-collector:
+    image: otel/opentelemetry-collector-contrib:0.166.0
+    profiles:
+      - telemetry
+    command:
+      - --config=/etc/otelcol-contrib/config.yaml
+    restart: unless-stopped
+    volumes:
+      - ./otel-collector-config.yml:/etc/otelcol-contrib/config.yaml:ro
+    networks:
+      - guardian
+
 networks:
   guardian:
     driver: bridge

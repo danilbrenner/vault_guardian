@@ -72,4 +72,10 @@ The Compose deployment builds both application images locally. The MCP service o
 
 The services use a private Compose bridge with no published ports. They still need outbound network access: the MCP must reach Bitwarden, and the agent must reach Telegram and the configured OpenAI provider. Do not publish an MCP or inspector port.
 
-To export OpenTelemetry traces, set `OTEL_EXPORTER_OTLP_ENDPOINT` in the root `.env` file to a reachable OTLP/HTTP collector endpoint, such as `http://collector:4318`. When unset, neither service configures an exporter and both still start. No collector is included, and no telemetry port is published.
+The sample OTLP collector is opt-in rather than commented out or left unconfigured. To use it, uncomment `OTEL_EXPORTER_OTLP_ENDPOINT=http://otel-collector:4318` in the root `.env`, then start the deployment with the telemetry profile:
+
+```sh
+docker compose --profile telemetry up -d
+```
+
+The collector reads `otel-collector-config.yml`, accepts OTLP/HTTP traces on the private Compose network, and prints them with the debug exporter. Inspect them with `docker compose logs -f otel-collector`. The collector is not started by default; with the endpoint unset, both applications start without configuring an exporter. No collector port is published to the host. The sample debug exporter is for local inspection; replace it with your chosen trace backend for persistent or production observability.
