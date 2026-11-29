@@ -30,3 +30,28 @@ jobs:
       - name: Build MCP server
         working-directory: mcp
         run: go build -o /dev/null ./cmd/bw-mcp
+
+  agent:
+    name: Agent
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22.18"
+          cache: npm
+          cache-dependency-path: agent/package-lock.json
+
+      - name: Set up just
+        uses: extractions/setup-just@v3
+
+      - name: Install agent dependencies
+        working-directory: agent
+        run: npm ci
+
+      - name: Run agent tests
+        run: just test-agent
