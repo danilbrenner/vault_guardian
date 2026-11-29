@@ -61,24 +61,29 @@ Session is never kept open longer than necessary.
 ### 3.3 Caching
 
 - Full metrics are kept in memory after a successful sync.
-- Cache is refreshed:
-  - On `force_sync`
-  - Optionally on a nightly schedule inside the MCP process
+- Cache is refreshed on `force_sync`. A cold cache is refreshed on its first read.
+- There is no scheduled nightly sync in the MCP process.
 - `cache_status` reports age and health of the cache.
 
 ### 3.4 Tools
 
-#### `list_logins`
+#### `ping`
+
+**Parameters:** none
+
+**Returns:** `{ "status": "ok" }` when the MCP server is running.
+
+#### `list_items`
 
 **Parameters:**
 - `filter` (optional): `"all"` | `"weak"` | `"duplicate"`
-- `min_age_days` (optional): number. When set, keep items with `age_days >= min_age_days`. ANDs with `filter`. Omitted means no age constraint. There is no `old` filter and no default.
+- `min_age_days` (optional): integer. When set, keep items with `age_days >= min_age_days`. ANDs with `filter`. Omitted means no age constraint. There is no `old` filter and no default.
 
-**Returns:** An object containing an array of login summaries:
+**Returns:** An object containing an array of item summaries:
 
 ```json
 {
-  "logins": [
+  "items": [
     {
       "id": "string",
       "name": "string",
@@ -94,11 +99,11 @@ Session is never kept open longer than necessary.
 }
 ```
 
-#### `get_login`
+#### `get_item`
 
 **Parameters:** `{ "id": "string" }`
 
-**Returns:** Full metrics for a single login (same fields as above).
+**Returns:** Full metrics for a single item (same fields as above).
 
 #### `get_duplicates`
 
@@ -126,7 +131,7 @@ Session is never kept open longer than necessary.
 ```json
 {
   "synced_at": "ISO8601 timestamp",
-  "logins_count": "number"
+  "items_count": "number"
 }
 ```
 
@@ -137,9 +142,9 @@ Session is never kept open longer than necessary.
 **Returns:**
 ```json
 {
-  "last_sync": "ISO8601 timestamp",
-  "cache_age_minutes": "number",
-  "logins_in_cache": "number",
+  "last_sync": "ISO8601 timestamp | null",
+  "cache_age_minutes": "integer",
+  "items_in_cache": "integer",
   "bw_status": "unlocked | locked | unauthenticated"
 }
 ```
@@ -271,7 +276,7 @@ Breach checks against the HIBP range API are not part of v1.
 
 - Send the password prefix to `https://api.pwnedpasswords.com/range/{prefix}` with `Add-Padding: true`.
 - `pwned_count` is the matching count, or `0`. Never store or return the SHA-1.
-- `list_logins` gains a `pwned` filter (`pwned_count > 0`).
+- `list_items` gains a `pwned` filter (`pwned_count > 0`).
 - A pwned important item is `change immediately`. Weak remains `change`.
 
 ## 6. Out of Scope for v1
@@ -290,14 +295,14 @@ Breach checks against the HIBP range API are not part of v1.
 - Bitwarden API key + master password supplied to the MCP container via Docker secrets
 - Agent container has no Bitwarden secrets and no filesystem access to the MCP container. Its Telegram token, `OPENAI_API_KEY`, and `OPENAI_MODEL` are runtime environment only.
 - `OTEL_EXPORTER_OTLP_ENDPOINT` is optional. When set, both containers export traces to it. Do not publish that port.
-- Exact orchestration tool (Docker Compose, Ansible, Terraform, etc.) is left open
+- Docker Compose builds and runs both containers, each from its own application Dockerfile. No application ports are published to the host.
 
-## 8. Open Implementation Details
+## 8. Resolved Implementation Details
 
-- Exact HTTP routes / OpenAPI shape of the MCP
-- Choice of persistence for agent memory (SQLite vs JSON)
-- Precise nightly sync schedule inside MCP
-- Retry/backoff policy details
+- The MCP uses Streamable HTTP at `/mcp`; it is not a REST/OpenAPI service.
+- Agent memory is stored in a CSV file.
+- A failed vault refresh retries the entire open-sync-read-lock operation once, without backoff or reusing a session between attempts. After the retry, the error is returned.
+- The MCP has no nightly sync schedule. An empty cache is refreshed on first read, and scheduled agent checks force a sync.
 
 ---
 *End of v1 specification*
