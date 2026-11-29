@@ -4,11 +4,13 @@ import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
+import type { Bot } from "grammy";
 import type { BotFullInfo, Update } from "grammy/types";
 
 import { createBot, startPolling, type Reply } from "./telegram.ts";
 
 const REPLY = "Vault Guardian is listening.";
+const FAILURE_REPLY = "I couldn't complete that request. Please try again.";
 
 const botInfo: BotFullInfo = {
   id: 1,
@@ -37,6 +39,93 @@ test("a text update is received and answered with one reply", { timeout: 2_000 }
 test("a command is an ordinary message, not a separate handler", { timeout: 2_000 }, async () => {
   const { calls } = await deliver(textUpdate("/start", 7));
   assert.deepEqual(calls, answered(7, REPLY));
+});
+
+test("a failed reply is reported safely and later messages are still handled", async () => {
+  const errors: string[] = [];
+  const original = console.error;
+  console.error = (...args: unknown[]) => { errors.push(args.map(String).join(" ")); };
+  try {
+    let attempts = 0;
+    const { bot, calls } = setupBot(42, async () => {
+      if (attempts++ === 0) throw new Error("private provider detail");
+      return REPLY;
+    });
+    await bot.handleUpdate(textUpdate("first", 42));
+    await bot.handleUpdate(textUpdate("second", 42));
+    assert.deepEqual(calls.filter((call) => call.method === "sendMessage").map((call) => call.text), [
+      FAILURE_REPLY,
+      REPLY,
+    ]);
+    assert.deepEqual(errors, ["telegram: message failed (Error)"]);
+  } finally {
+    console.error = original;
+  }
+});
+
+test("reaction failures do not prevent the reply", async () => {
+  const errors: string[] = [];
+  const original = console.error;
+  console.error = (...args: unknown[]) => { errors.push(args.map(String).join(" ")); };
+  try {
+    let failReaction = true;
+    const { bot, calls } = setupBot(42, async () => REPLY, (method) => {
+      if (method === "setMessageReaction" && failReaction) {
+        failReaction = false;
+        throw new Error("private reaction detail");
+      }
+    });
+    await bot.handleUpdate(textUpdate("hello", 42));
+    assert.deepEqual(calls, [
+      { method: "sendMessage", chatId: 42, text: REPLY },
+      { method: "setMessageReaction", chatId: 42, text: "👍" },
+    ]);
+    assert.deepEqual(errors, ["telegram: reaction failed (Error)"]);
+  } finally {
+    console.error = original;
+  }
+});
+
+test("a Telegram reply failure is contained and later messages are handled", async () => {
+  const errors: string[] = [];
+  const original = console.error;
+  console.error = (...args: unknown[]) => { errors.push(args.map(String).join(" ")); };
+  try {
+    let failReply = true;
+    const { bot, calls } = setupBot(42, async () => REPLY, (method) => {
+      if (method === "sendMessage" && failReply) {
+        failReply = false;
+        throw new Error("private Telegram response");
+      }
+    });
+    await bot.handleUpdate(textUpdate("first", 42));
+    await bot.handleUpdate(textUpdate("second", 42));
+    assert.deepEqual(calls.filter((call) => call.method === "sendMessage").map((call) => call.text), [
+      FAILURE_REPLY,
+      REPLY,
+    ]);
+    assert.deepEqual(errors, ["telegram: message failed (Error)"]);
+  } finally {
+    console.error = original;
+  }
+});
+
+test("an unexpected middleware error is sanitized at the update boundary", async () => {
+  const errors: string[] = [];
+  const original = console.error;
+  console.error = (...args: unknown[]) => { errors.push(args.map(String).join(" ")); };
+  try {
+    const bot = createBot("123:test", {
+      allowedChatId: 42,
+      log: () => { throw new Error("private middleware detail"); },
+      reply: async () => REPLY,
+    });
+    bot.botInfo = botInfo;
+    await bot.handleUpdate(textUpdate("ignored", 7));
+    assert.deepEqual(errors, ["telegram: update failed (Error)"]);
+  } finally {
+    console.error = original;
+  }
 });
 
 test("startPolling uses long polling and does not pass webhook options", async () => {
@@ -89,10 +178,21 @@ async function deliver(
 ): Promise<{ calls: Call[] }> {
   const chatId = update.message?.chat.id;
   if (chatId === undefined) throw new Error("test update has no chat");
+  const { bot, calls } = setupBot(chatId, reply);
+  await bot.handleUpdate(update);
+  return { calls };
+}
+
+function setupBot(
+  chatId: number,
+  reply: Reply,
+  beforeCall?: (method: string) => void,
+): { bot: Bot; calls: Call[] } {
   const bot = createBot("123:test", { allowedChatId: chatId, reply });
   bot.botInfo = botInfo;
   const calls: Call[] = [];
   bot.api.config.use(async (_prev, method, payload) => {
+    beforeCall?.(method);
     const chatId = "chat_id" in payload ? Number(payload.chat_id) : undefined;
     const text = recordedText(payload);
     calls.push({ method, chatId, text });
@@ -106,8 +206,7 @@ async function deliver(
       : true;
     return { ok: true, result } as Awaited<ReturnType<typeof _prev>>;
   });
-  await bot.handleUpdate(update);
-  return { calls };
+  return { bot, calls };
 }
 
 function textUpdate(text: string, chatId: number): Update {
