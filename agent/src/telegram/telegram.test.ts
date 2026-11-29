@@ -5,7 +5,7 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
 import type { Bot } from "grammy";
-import type { BotFullInfo, Update } from "grammy/types";
+import type { BotFullInfo, MessageEntity, Update } from "grammy/types";
 
 import { createBot, startPolling, type Reply } from "./telegram.ts";
 
@@ -39,6 +39,28 @@ test("a text update is received and answered with one reply", { timeout: 2_000 }
 test("a command is an ordinary message, not a separate handler", { timeout: 2_000 }, async () => {
   const { calls } = await deliver(textUpdate("/start", 7));
   assert.deepEqual(calls, answered(7, REPLY));
+});
+
+test("reply quotes are bounded and preserve matching formatting entities", async () => {
+  const text = `${"🙂".repeat(500)}bold${"x".repeat(600)}`;
+  const { bot, quotes } = setupBot(42, async () => REPLY);
+  await bot.handleUpdate(textUpdate(text, 42, [{
+    type: "bold",
+    offset: 1_000,
+    length: text.length - 1_000,
+  }]));
+  assert.equal(quotes[0]?.quote, `${"🙂".repeat(500)}bold${"x".repeat(20)}`);
+  assert.equal(quotes[0]?.quote.length, 1_024);
+  assert.deepEqual(quotes[0]?.quote_entities, [{
+    type: "bold",
+    offset: 1_000,
+    length: 24,
+  }]);
+
+  const surrogateText = `${"a".repeat(1_023)}🙂more`;
+  const surrogateHarness = setupBot(42, async () => REPLY);
+  await surrogateHarness.bot.handleUpdate(textUpdate(surrogateText, 42));
+  assert.equal(surrogateHarness.quotes[0]?.quote, "a".repeat(1_023));
 });
 
 test("a failed reply is reported safely and later messages are still handled", async () => {
@@ -153,6 +175,7 @@ test("source does not call the Telegram HTTP API", () => {
 });
 
 type Call = { method: string; chatId?: number; text?: string };
+type Quote = { quote: string; quote_entities?: MessageEntity[] };
 
 function recordedText(payload: object): string | undefined {
   if ("text" in payload && payload.text != null) return String(payload.text);
@@ -187,15 +210,25 @@ function setupBot(
   chatId: number,
   reply: Reply,
   beforeCall?: (method: string) => void,
-): { bot: Bot; calls: Call[] } {
+): { bot: Bot; calls: Call[]; quotes: Quote[] } {
   const bot = createBot("123:test", { allowedChatId: chatId, reply });
   bot.botInfo = botInfo;
   const calls: Call[] = [];
+  const quotes: Quote[] = [];
   bot.api.config.use(async (_prev, method, payload) => {
     beforeCall?.(method);
     const chatId = "chat_id" in payload ? Number(payload.chat_id) : undefined;
     const text = recordedText(payload);
     calls.push({ method, chatId, text });
+    if ("reply_parameters" in payload && typeof payload.reply_parameters === "object") {
+      const parameters = payload.reply_parameters as { quote?: string; quote_entities?: MessageEntity[] };
+      if (parameters.quote !== undefined) {
+        quotes.push({
+          quote: parameters.quote,
+          ...(parameters.quote_entities === undefined ? {} : { quote_entities: parameters.quote_entities }),
+        });
+      }
+    }
     const result = method === "sendMessage"
       ? {
           message_id: 2,
@@ -206,10 +239,10 @@ function setupBot(
       : true;
     return { ok: true, result } as Awaited<ReturnType<typeof _prev>>;
   });
-  return { bot, calls };
+  return { bot, calls, quotes };
 }
 
-function textUpdate(text: string, chatId: number): Update {
+function textUpdate(text: string, chatId: number, entities?: MessageEntity[]): Update {
   const command = text.startsWith("/")
     ? {
         entities: [
@@ -230,6 +263,7 @@ function textUpdate(text: string, chatId: number): Update {
       from: { id: chatId, is_bot: false, first_name: "Danil" },
       text,
       ...command,
+      ...(entities === undefined ? {} : { entities }),
     },
   };
 }

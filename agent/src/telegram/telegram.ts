@@ -2,12 +2,23 @@
 // Do not call the Telegram HTTP API from this process, and do not add another client.
 
 import { Bot, type Context } from "grammy";
-import type { BotCommand } from "grammy/types";
+import type { BotCommand, MessageEntity } from "grammy/types";
 
 import { allowOnly, type DropLog } from "./allowlist.ts";
 import { registerCommands } from "./commands.ts";
 
 export type Reply = (text: string) => Promise<string>;
+
+const MAX_QUOTE_LENGTH = 1_024;
+const QUOTE_ENTITY_TYPES = new Set<MessageEntity["type"]>([
+  "bold",
+  "italic",
+  "underline",
+  "strikethrough",
+  "spoiler",
+  "custom_emoji",
+  "date_time",
+]);
 
 export function createBot(
   token: string,
@@ -30,7 +41,7 @@ export function createBot(
       await ctx.reply(reply, {
         reply_parameters: {
           message_id: ctx.message.message_id,
-          quote: ctx.message.text,
+          ...boundedQuote(ctx.message.text, ctx.message.entities),
         },
       });
     } catch (err) {
@@ -58,6 +69,51 @@ async function reactSafely(ctx: Context, emoji: "👀" | "👍"): Promise<void> 
 function logTelegramError(scope: string, err: unknown): void {
   const kind = err instanceof Error ? "Error" : "UnknownError";
   console.error(`telegram: ${scope} failed (${kind})`);
+}
+
+function boundedQuote(
+  text: string,
+  entities: MessageEntity[] | undefined,
+): { quote: string; quote_entities?: MessageEntity[] } {
+  const sourceEntities = entities ?? [];
+  const end = quoteEnd(text, sourceEntities);
+  const quote = text.slice(0, end);
+  const quoteEntities = sourceEntities
+    .filter((entity) => QUOTE_ENTITY_TYPES.has(entity.type) && entity.offset < end)
+    .map((entity) => ({
+      ...entity,
+      length: Math.min(entity.length, end - entity.offset),
+    }));
+  if (quoteEntities.length === 0) return { quote };
+  return { quote, quote_entities: quoteEntities };
+}
+
+function quoteEnd(text: string, entities: MessageEntity[]): number {
+  let end = Math.min(text.length, MAX_QUOTE_LENGTH);
+  end = beforeSurrogatePair(text, end);
+  while (true) {
+    const splitSpecialEntity = entities.find((entity) =>
+      (entity.type === "custom_emoji" || entity.type === "date_time")
+      && entity.offset < end
+      && entity.offset + entity.length > end
+    );
+    if (!splitSpecialEntity) return end;
+    end = beforeSurrogatePair(text, splitSpecialEntity.offset);
+  }
+}
+
+function beforeSurrogatePair(text: string, end: number): number {
+  if (
+    end > 0
+    && end < text.length
+    && text.charCodeAt(end - 1) >= 0xd800
+    && text.charCodeAt(end - 1) <= 0xdbff
+    && text.charCodeAt(end) >= 0xdc00
+    && text.charCodeAt(end) <= 0xdfff
+  ) {
+    return end - 1;
+  }
+  return end;
 }
 
 export function startPolling(bot: {
