@@ -62,7 +62,20 @@ test("runtime dependencies include the bot, AI, cron, and data libraries", () =>
   };
   const deps: Record<string, string> = pkg.dependencies ?? {};
   const devDeps: Record<string, string> = pkg.devDependencies ?? {};
-  assert.deepEqual(Object.keys(deps).sort(), ["@ai-sdk/mcp", "@ai-sdk/openai", "ai", "grammy", "node-cron", "papaparse", "zod"]);
+  assert.deepEqual(Object.keys(deps).sort(), [
+    "@ai-sdk/mcp",
+    "@ai-sdk/openai",
+    "@ai-sdk/otel",
+    "@opentelemetry/api",
+    "@opentelemetry/exporter-trace-otlp-http",
+    "@opentelemetry/sdk-node",
+    "@opentelemetry/sdk-trace",
+    "ai",
+    "grammy",
+    "node-cron",
+    "papaparse",
+    "zod",
+  ]);
   assert.equal(typeof devDeps["dotenv"], "string");
   assert.equal(devDeps["dotenv-cli"], undefined);
   for (const name of [...Object.keys(deps), ...Object.keys(devDeps)]) {

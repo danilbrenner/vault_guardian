@@ -11,7 +11,9 @@ import (
 
 	"bw-mcp/internal/bw"
 	"bw-mcp/internal/secrets"
+	"bw-mcp/internal/telemetry"
 
+	"go.opentelemetry.io/otel/codes"
 	"golang.org/x/sync/singleflight"
 )
 
@@ -104,11 +106,14 @@ func (c *Cache) ForceSync(ctx context.Context) (time.Time, int, error) {
 	if c == nil || c.cli == nil {
 		return time.Time{}, 0, errors.New("cache: cli is nil")
 	}
+	ctx, span := telemetry.StartVaultRefresh(ctx)
+	defer span.End()
 	if c.entered != nil {
 		c.entered()
 	}
 	res, err := c.shareRefresh(ctx, c.sync)
 	if err != nil {
+		span.SetStatus(codes.Error, "vault refresh failed")
 		return time.Time{}, 0, err
 	}
 	return res.at, res.n, nil

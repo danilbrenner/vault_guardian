@@ -12,8 +12,10 @@ import (
 	"bw-mcp/internal/bw"
 	"bw-mcp/internal/cache"
 	"bw-mcp/internal/secrets"
+	"bw-mcp/internal/telemetry"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"go.opentelemetry.io/otel/codes"
 )
 
 const (
@@ -47,21 +49,36 @@ func New(logger *slog.Logger, store *cache.Cache) *mcp.Server {
 
 // Run serves the server over Streamable HTTP until ctx is cancelled.
 func Run(ctx context.Context) error {
+	provider, err := telemetry.Setup(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if provider.Shutdown(shutdownCtx) != nil {
+			slog.Warn("telemetry shutdown failed")
+		}
+	}()
+	ctx, serveSpan := telemetry.StartServe(ctx)
+	defer serveSpan.End()
+
 	// The data directory is private to this container and must already exist.
 	dataDir, secretsDir := configuredDirs()
 	cli := &bw.CLI{Runner: bw.ExecRunner{}, DataDir: dataDir}
 	store := cache.New(cli, secrets.NewFileSource(secretsDir), time.Now)
 
 	logger := slog.New(slog.NewTextHandler(os.Stderr, nil))
+	mcpLogger := slog.New(slog.DiscardHandler)
 	addr := os.Getenv("MCP_ADDR")
 	if addr == "" {
 		addr = address
 	}
 
-	mcpServer := New(logger, store)
+	mcpServer := New(mcpLogger, store)
 	handler := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server {
 		return mcpServer
-	}, &mcp.StreamableHTTPOptions{Logger: logger})
+	}, &mcp.StreamableHTTPOptions{Logger: mcpLogger})
 	mux := http.NewServeMux()
 	mux.Handle(path, handler)
 
@@ -74,21 +91,24 @@ func Run(ctx context.Context) error {
 	go func() {
 		serverErr <- httpServer.ListenAndServe()
 	}()
-	logger.Info("MCP server listening", "address", addr, "endpoint", path)
+	logger.Info("MCP server listening", "endpoint", path)
 
 	select {
 	case err := <-serverErr:
 		if errors.Is(err, http.ErrServerClosed) {
 			return nil
 		}
+		serveSpan.SetStatus(codes.Error, "MCP serve failed")
 		return err
 	case <-ctx.Done():
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		if err := httpServer.Shutdown(shutdownCtx); err != nil {
+			serveSpan.SetStatus(codes.Error, "MCP shutdown failed")
 			return err
 		}
 		if err := <-serverErr; !errors.Is(err, http.ErrServerClosed) {
+			serveSpan.SetStatus(codes.Error, "MCP serve failed")
 			return err
 		}
 		return nil

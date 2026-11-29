@@ -71,3 +71,5 @@ The Compose deployment builds both application images locally. The MCP service o
 4. Check service logs with `docker compose logs -f agent mcp`; stop the deployment with `docker compose down`. Named volumes preserve the Bitwarden CLI data and important-item CSV across restarts. `docker compose down -v` removes those volumes and their data.
 
 The services use a private Compose bridge with no published ports. They still need outbound network access: the MCP must reach Bitwarden, and the agent must reach Telegram and the configured OpenAI provider. Do not publish an MCP or inspector port.
+
+To export OpenTelemetry traces, set `OTEL_EXPORTER_OTLP_ENDPOINT` in the root `.env` file to a reachable OTLP/HTTP collector endpoint, such as `http://collector:4318`. When unset, neither service configures an exporter and both still start. No collector is included, and no telemetry port is published.

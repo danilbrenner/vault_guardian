@@ -52,6 +52,10 @@ test("an allowed message is one completed generation and the reply is sent to th
   assert.equal(requests.length, 1);
   assert.equal(requests[0]?.prompt, "what should I change?");
   assert.equal(requests[0]?.instructions, systemPrompt());
+  assert.deepEqual(requests[0]?.telemetry, {
+    recordInputs: false,
+    recordOutputs: false,
+  });
   assert.deepEqual(models, [{ apiKey: "sk-test", model: "gpt-test" }]);
   assert.equal(JSON.stringify(requests).includes("sk-test"), false);
   assert.deepEqual(calls, answered(42, "GitHub is weak."));

@@ -6,6 +6,7 @@ import { generateText, stepCountIs, type LanguageModel, type StopCondition, type
 import { createOpenAI } from "@ai-sdk/openai";
 
 import { systemPrompt } from "./prompt.ts";
+import { withAgentSpan } from "../telemetry.ts";
 
 const INSTRUCTIONS = systemPrompt();
 
@@ -19,6 +20,10 @@ export type ReplyRequest = {
   instructions: string;
   tools?: ToolSet;
   stopWhen?: StopCondition<ToolSet> | Array<StopCondition<ToolSet>>;
+  telemetry: {
+    recordInputs: false;
+    recordOutputs: false;
+  };
 };
 
 export type ReplyGenerate = (input: ReplyRequest) => Promise<{ text: string }>;
@@ -37,22 +42,28 @@ export async function completeReply(
     tools?: ToolSet;
   },
 ): Promise<string> {
-  const languageModel = options.languageModel ?? openAILanguageModel;
-  const request: ReplyRequest = {
-    model: languageModel(options.apiKey, options.model),
-    prompt: message,
-    instructions: INSTRUCTIONS,
-  };
-  if (options.tools) {
-    request.tools = options.tools;
-    request.stopWhen = stepCountIs(MAX_TOOL_STEPS);
-  }
-  const result = options.generate
-    ? await options.generate(request)
-    : await generateText(request);
-  const text = result.text.trim();
-  if (text === "") {
-    throw new Error("model returned an empty reply");
-  }
-  return text;
+  return withAgentSpan("agent.reply", async () => {
+    const languageModel = options.languageModel ?? openAILanguageModel;
+    const request: ReplyRequest = {
+      model: languageModel(options.apiKey, options.model),
+      prompt: message,
+      instructions: INSTRUCTIONS,
+      telemetry: {
+        recordInputs: false,
+        recordOutputs: false,
+      },
+    };
+    if (options.tools) {
+      request.tools = options.tools;
+      request.stopWhen = stepCountIs(MAX_TOOL_STEPS);
+    }
+    const result = options.generate
+      ? await options.generate(request)
+      : await generateText(request);
+    const text = result.text.trim();
+    if (text === "") {
+      throw new Error("model returned an empty reply");
+    }
+    return text;
+  });
 }
