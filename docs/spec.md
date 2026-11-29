@@ -9,8 +9,8 @@ Vault Guardian is a personal agent that regularly analyzes a Bitwarden vault and
 ### v1 Scope
 
 - Stateless-ish MCP server (Go) that returns password metrics
-- Agent (Node.js) with persistent memory for critical items
-- Telegram bot as the sole user interface (long polling)
+- Agent (Node.js) with persistent memory for important items
+- Telegram bot as the sole user interface (grammY, long polling)
 - Daily check + weekly report
 - Two-container deployment for isolation
 
@@ -30,6 +30,8 @@ Bitwarden CLI
 - MCP container holds Bitwarden secrets (API key + master password) via Docker secrets.
 - Agent container has no access to Bitwarden credentials or the MCP filesystem.
 - Communication between containers is HTTP only, on an internal Docker network. Nothing is published to the host.
+- The agent uses grammY for Telegram and the Vercel AI SDK with the OpenAI provider for model calls (§4.6).
+- Both containers emit OpenTelemetry traces (§4.6). Export, when configured, is not published to the host.
 
 ## 3. MCP Server (Go)
 
@@ -59,24 +61,29 @@ Session is never kept open longer than necessary.
 ### 3.3 Caching
 
 - Full metrics are kept in memory after a successful sync.
-- Cache is refreshed:
-  - On `force_sync`
-  - Optionally on a nightly schedule inside the MCP process
+- Cache is refreshed on `force_sync`. A cold cache is refreshed on its first read.
+- There is no scheduled nightly sync in the MCP process.
 - `cache_status` reports age and health of the cache.
 
 ### 3.4 Tools
 
-#### `list_logins`
+#### `ping`
+
+**Parameters:** none
+
+**Returns:** `{ "status": "ok" }` when the MCP server is running.
+
+#### `list_items`
 
 **Parameters:**
 - `filter` (optional): `"all"` | `"weak"` | `"duplicate"`
-- `min_age_days` (optional): number. When set, keep items with `age_days >= min_age_days`. ANDs with `filter`. Omitted means no age constraint. There is no `old` filter and no default.
+- `min_age_days` (optional): integer. When set, keep items with `age_days >= min_age_days`. ANDs with `filter`. Omitted means no age constraint. There is no `old` filter and no default.
 
-**Returns:** An object containing an array of login summaries:
+**Returns:** An object containing an array of item summaries:
 
 ```json
 {
-  "logins": [
+  "items": [
     {
       "id": "string",
       "name": "string",
@@ -92,11 +99,11 @@ Session is never kept open longer than necessary.
 }
 ```
 
-#### `get_login`
+#### `get_item`
 
 **Parameters:** `{ "id": "string" }`
 
-**Returns:** Full metrics for a single login (same fields as above).
+**Returns:** Full metrics for a single item (same fields as above).
 
 #### `get_duplicates`
 
@@ -124,7 +131,7 @@ Session is never kept open longer than necessary.
 ```json
 {
   "synced_at": "ISO8601 timestamp",
-  "logins_count": "number"
+  "items_count": "number"
 }
 ```
 
@@ -135,9 +142,9 @@ Session is never kept open longer than necessary.
 **Returns:**
 ```json
 {
-  "last_sync": "ISO8601 timestamp",
-  "cache_age_minutes": "number",
-  "logins_in_cache": "number",
+  "last_sync": "ISO8601 timestamp | null",
+  "cache_age_minutes": "integer",
+  "items_in_cache": "integer",
   "bw_status": "unlocked | locked | unauthenticated"
 }
 ```
@@ -186,41 +193,39 @@ Usernames are masked before leaving the MCP (e.g. `d***l@gmail.com`).
 
 ### 4.1 Responsibilities
 
-- Telegram bot (long polling)
-- Persistent memory of critical items
+- Telegram bot via grammY (long polling)
+- Model calls through the Vercel AI SDK and the OpenAI provider (§4.6)
+- Persistent memory of important items
 - Scheduling (daily check + weekly report) via in-process cron
 - Interpreting MCP metrics and generating recommendations
 - Answering free-form user questions
 
 ### 4.2 Memory
 
-Simple persistent store (SQLite or JSON file) containing critical items:
+Simple persistent CSV store containing important item ids:
 
-```json
-{
-  "critical": [
-    {
-      "id": "string",
-      "note": "string (optional)",
-      "allow_weak": false
-    }
-  ]
-}
+```csv
+id,note
+string,optional string
 ```
 
-- Critical items are explicitly marked by the user.
-- The agent always reports problems for critical items (no “already told you” suppression).
-- User can remove an item from critical or mark it `allow_weak`.
+- Important items are explicitly marked by the user.
+- The model reads and saves the complete list; saving replaces the prior list in one write, and an empty list clears it.
+- Notes are optional, non-secret context and are exposed to the model with important items and findings.
+- When saving, the model preserves notes for entries it keeps.
+- Password strength below Strong is a finding; there is no per-item override.
+- The agent always reports problems for important items (no “already told you” suppression).
+- User can remove an item from the important list.
 
 ### 4.3 Telegram Commands
 
 | Command          | Description                                      |
 |------------------|--------------------------------------------------|
-| `/report`        | Full report focused on critical items            |
+| `/report`        | Full report focused on important items            |
 | `/sync`          | Force MCP cache refresh                          |
 | `/status`        | Show MCP cache status                            |
-| `/important`     | Mark item as critical (by id or name)            |
-| `/forget`        | Remove item from critical                        |
+| `/important`     | Mark one or more items as important              |
+| `/forget`        | Remove one or more items from important          |
 | Free-form text   | Natural language questions about the vault       |
 
 ### 4.4 Report Format
@@ -229,9 +234,9 @@ Simple persistent store (SQLite or JSON file) containing critical items:
 🔐 Vault Guardian — Report
 
 Total items: 247
-Critical: 8
+Important: 8
 
-✅ Critical — all good
+✅ Important — all good
 ```
 
 or
@@ -240,9 +245,9 @@ or
 🔐 Vault Guardian — Report
 
 Total items: 247
-Critical: 8
+Important: 8
 
-⚠️ Problems in critical (1):
+⚠️ Critical issues in important items (1):
 
 1. GitHub (d***l@gmail.com)
    • Strength: Weak
@@ -250,14 +255,20 @@ Critical: 8
    • Recommendation: change
 ```
 
-- Only critical items with problems are listed.
-- Non-critical items are ignored in v1.
-- No automatic suggestions to add new items to critical in v1.
+- Only important items with critical issues are listed.
+- Other items are ignored in v1.
+- No automatic suggestions to add new items to important in v1.
 
 ### 4.5 Scheduling
 
 - Daily: lightweight check (can be silent if no new critical problems)
 - Weekly: full `/report` pushed to Telegram
+
+### 4.6 Stack
+
+- **Telegram:** grammY. Long polling only. No webhook, and no direct calls to `api.telegram.org`.
+- **Model:** Vercel AI SDK (`ai`) with the OpenAI provider (`@ai-sdk/openai`). No other provider in v1. `OPENAI_API_KEY` and `OPENAI_MODEL` are required; a missing value fails closed. Do not call the OpenAI HTTP API directly.
+- **Telemetry:** OpenTelemetry traces in both containers. The agent also registers the AI SDK OpenTelemetry integration (`@ai-sdk/otel`). Export OTLP when `OTEL_EXPORTER_OTLP_ENDPOINT` is set. No endpoint means no exporter, and the process still starts. Spans and logs must not carry message text, prompts, completions, vault fields, passwords, session tokens, or API keys.
 
 ## 5. Future
 
@@ -265,8 +276,8 @@ Breach checks against the HIBP range API are not part of v1.
 
 - Send the password prefix to `https://api.pwnedpasswords.com/range/{prefix}` with `Add-Padding: true`.
 - `pwned_count` is the matching count, or `0`. Never store or return the SHA-1.
-- `list_logins` gains a `pwned` filter (`pwned_count > 0`).
-- A pwned critical item is `change immediately`. Weak remains `change`.
+- `list_items` gains a `pwned` filter (`pwned_count > 0`).
+- A pwned important item is `change immediately`. Weak remains `change`.
 
 ## 6. Out of Scope for v1
 
@@ -282,16 +293,16 @@ Breach checks against the HIBP range API are not part of v1.
 
 - Two containers, internal Docker network only
 - Bitwarden API key + master password supplied to the MCP container via Docker secrets
-- Agent container has no secrets and no filesystem access to the MCP container
-- Exact orchestration tool (Docker Compose, Ansible, Terraform, etc.) is left open
+- Agent container has no Bitwarden secrets and no filesystem access to the MCP container. Its Telegram token, `OPENAI_API_KEY`, and `OPENAI_MODEL` are runtime environment only.
+- `OTEL_EXPORTER_OTLP_ENDPOINT` is optional. When set, both containers export traces to it. Do not publish that port.
+- Docker Compose builds and runs both containers, each from its own application Dockerfile. No application ports are published to the host.
 
-## 8. Open Implementation Details
+## 8. Resolved Implementation Details
 
-- Exact HTTP routes / OpenAPI shape of the MCP
-- Choice of persistence for agent memory (SQLite vs JSON)
-- Precise nightly sync schedule inside MCP
-- Retry/backoff policy details
-- Logging and observability
+- The MCP uses Streamable HTTP at `/mcp`; it is not a REST/OpenAPI service.
+- Agent memory is stored in a CSV file.
+- A failed vault refresh retries the entire open-sync-read-lock operation once, without backoff or reusing a session between attempts. After the retry, the error is returned.
+- The MCP has no nightly sync schedule. An empty cache is refreshed on first read, and scheduled agent checks force a sync.
 
 ---
 *End of v1 specification*

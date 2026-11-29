@@ -82,10 +82,15 @@ build/Release
 .vite/
 *.tsbuildinfo
 
+# Agent memory. Not source.
+important.csv
+*.findings
+
 # Environment files
 .env
 .env.*
 !.env.example
+/secrets/
 
 # IDEs and editors
 .idea/

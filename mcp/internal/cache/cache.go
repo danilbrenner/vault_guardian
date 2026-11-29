@@ -11,9 +11,13 @@ import (
 
 	"bw-mcp/internal/bw"
 	"bw-mcp/internal/secrets"
+	"bw-mcp/internal/telemetry"
 
+	"go.opentelemetry.io/otel/codes"
 	"golang.org/x/sync/singleflight"
 )
+
+const cleanupTimeout = 10 * time.Second
 
 // ErrNotFound is returned when the cache has no item with the requested id.
 var ErrNotFound = errors.New("item not found")
@@ -102,11 +106,14 @@ func (c *Cache) ForceSync(ctx context.Context) (time.Time, int, error) {
 	if c == nil || c.cli == nil {
 		return time.Time{}, 0, errors.New("cache: cli is nil")
 	}
+	ctx, span := telemetry.StartVaultRefresh(ctx)
+	defer span.End()
 	if c.entered != nil {
 		c.entered()
 	}
 	res, err := c.shareRefresh(ctx, c.sync)
 	if err != nil {
+		span.SetStatus(codes.Error, "vault refresh failed")
 		return time.Time{}, 0, err
 	}
 	return res.at, res.n, nil
@@ -195,7 +202,9 @@ func (c *Cache) once(ctx context.Context) (items []bw.Login, err error) {
 		return nil, err
 	}
 	defer func() {
-		if closeErr := c.cli.Close(ctx); closeErr != nil && err == nil {
+		cleanupCtx, cancel := context.WithTimeout(context.Background(), cleanupTimeout)
+		defer cancel()
+		if closeErr := c.cli.Close(cleanupCtx); closeErr != nil && err == nil {
 			err = closeErr
 		}
 	}()

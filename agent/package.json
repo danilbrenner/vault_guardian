@@ -1,0 +1,33 @@
+{
+  "name": "vault-guardian-agent",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.18"
+  },
+  "scripts": {
+    "start": "npx dotenv run -- node src/index.ts",
+    "test": "npx dotenv run -- tsc --noEmit && npx dotenv run -- node --test $(find src -type f -name '*.test.ts')"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.11",
+    "@types/papaparse": "^5.5.2",
+    "dotenv": "^18.0.10",
+    "typescript": "^7.0.2"
+  },
+  "dependencies": {
+    "@ai-sdk/mcp": "^2.0.106",
+    "@ai-sdk/openai": "^4.0.125",
+    "@ai-sdk/otel": "^1.0.184",
+    "@opentelemetry/api": "^1.10.0",
+    "@opentelemetry/exporter-trace-otlp-http": "^0.301.2",
+    "@opentelemetry/sdk-node": "^0.301.2",
+    "@opentelemetry/sdk-trace": "^3.1.1",
+    "ai": "^7.0.183",
+    "grammy": "^1.48.0",
+    "node-cron": "^4.6.0",
+    "papaparse": "^5.7.1",
+    "zod": "^4.6.7"
+  }
+}

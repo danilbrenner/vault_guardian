@@ -1,0 +1,68 @@
+services:
+  mcp:
+    build:
+      context: ./mcp
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    environment:
+      BW_DATA_DIR: /var/lib/bw
+      BW_SECRETS_DIR: /run/secrets
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
+    secrets:
+      - bw_client_id
+      - bw_client_secret
+      - bw_master_password
+    volumes:
+      - bw-data:/var/lib/bw
+    networks:
+      - guardian
+
+  agent:
+    build:
+      context: ./agent
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    depends_on:
+      - mcp
+    environment:
+      TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:?Set TELEGRAM_BOT_TOKEN in the root .env file}
+      ALLOWED_CHAT_ID: ${ALLOWED_CHAT_ID:?Set ALLOWED_CHAT_ID in the root .env file}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:?Set OPENAI_API_KEY in the root .env file}
+      OPENAI_MODEL: ${OPENAI_MODEL:?Set OPENAI_MODEL in the root .env file}
+      MCP_BASE_URL: http://mcp:8080
+      IMPORTANT_PATH: /var/lib/vault-guardian/important.csv
+      DAILY_CRON: ${DAILY_CRON:-0 8 * * *}
+      WEEKLY_CRON: ${WEEKLY_CRON:-0 8 * * 1}
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
+    volumes:
+      - important-data:/var/lib/vault-guardian
+    networks:
+      - guardian
+
+  otel-collector:
+    image: otel/opentelemetry-collector-contrib:0.166.0
+    profiles:
+      - telemetry
+    command:
+      - --config=/etc/otelcol-contrib/config.yaml
+    restart: unless-stopped
+    volumes:
+      - ./otel-collector-config.yml:/etc/otelcol-contrib/config.yaml:ro
+    networks:
+      - guardian
+
+networks:
+  guardian:
+    driver: bridge
+
+volumes:
+  bw-data:
+  important-data:
+
+secrets:
+  bw_client_id:
+    file: ./secrets/bw_client_id
+  bw_client_secret:
+    file: ./secrets/bw_client_secret
+  bw_master_password:
+    file: ./secrets/bw_master_password
