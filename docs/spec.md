@@ -279,6 +279,8 @@ Breach checks against the HIBP range API are not part of v1.
 - `list_items` gains a `pwned` filter (`pwned_count > 0`).
 - A pwned important item is `change immediately`. Weak remains `change`.
 
+Conversation context follows a reply chain, and the model sees the whole path. Chains persist with no expiry. A sliding window, summarization, and dropping old chains by age are later optimizations, not part of that version.
+
 ## 6. Out of Scope for v1
 
 - Generating new passwords

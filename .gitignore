@@ -105,3 +105,4 @@ important.csv
 *.iml
 *.iws
 *.code-workspace
+.notes/
