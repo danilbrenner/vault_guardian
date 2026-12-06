@@ -5,8 +5,9 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
 import type { ToolSet } from "ai";
+import { MCPClientError } from "@ai-sdk/mcp";
 
-import { connectVault, sessionFromCaller } from "./client.ts";
+import { connectVault, sessionFromCaller, sessionFromClient } from "./client.ts";
 
 const FORBIDDEN = [
   "BW_CLIENTID",
@@ -68,6 +69,55 @@ test("session sync invokes force_sync and propagates MCP errors", async () => {
     close: async () => {},
   });
   await assert.rejects(() => failed.sync(), /sync failed/);
+});
+
+test("a dead MCP session is logged by kind and the call still fails", async () => {
+  const secret = "session-secret-value";
+  const errors: string[] = [];
+  const original = console.error;
+  console.error = (...args: unknown[]) => { errors.push(args.map(String).join(" ")); };
+  try {
+    const session = sessionFromClient({
+      tools: async () => ({
+        list_items: {
+          execute: async () => {
+            throw new MCPClientError({
+              message: `method "tools/call" is invalid during session initialization ${secret}`,
+              responseBody: secret,
+            });
+          },
+        },
+      }) as unknown as ToolSet,
+      callTool: async () => {
+        throw new MCPClientError({
+          message: `MCP HTTP Transport Error: POSTing to endpoint (HTTP 404): session not found ${secret}`,
+          statusCode: 404,
+          responseBody: secret,
+        });
+      },
+      close: async () => {},
+    });
+    const tools = await session.tools();
+    const execute = tools.list_items?.execute as ((input: unknown, options: unknown) => Promise<unknown>) | undefined;
+    if (!execute) throw new Error("missing execute");
+    await assert.rejects(() => execute({}, {}), /invalid during session initialization/);
+    await assert.rejects(() => session.sync(), /session not found/);
+    assert.deepEqual(errors, [
+      "agent: MCP session dead (uninitialized)",
+      "agent: MCP session dead (missing)",
+    ]);
+    assert.equal(errors.join("\n").includes(secret), false);
+
+    const quiet = sessionFromClient({
+      tools: async () => ({}) as ToolSet,
+      callTool: async () => { throw new Error(`sync failed ${secret}`); },
+      close: async () => {},
+    });
+    await assert.rejects(() => quiet.sync(), /sync failed/);
+    assert.equal(errors.length, 2);
+  } finally {
+    console.error = original;
+  }
 });
 
 test("the agent process does not read Bitwarden secrets or call the vault by hand", () => {

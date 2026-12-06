@@ -80,7 +80,7 @@ func Run(ctx context.Context) error {
 		return mcpServer
 	}, &mcp.StreamableHTTPOptions{Logger: mcpLogger})
 	mux := http.NewServeMux()
-	mux.Handle(path, handler)
+	mux.Handle(path, observeSessionFailures(logger, handler))
 
 	httpServer := &http.Server{
 		Addr:              addr,

@@ -10,6 +10,8 @@ import { registerTelemetry } from "ai";
 
 export type AgentSpanName = "agent.reply";
 
+export type DeadSessionKind = "uninitialized" | "missing";
+
 export function startAgentTelemetry(env: NodeJS.ProcessEnv = process.env): NodeSDK {
   diag.disable();
   const endpoint = env.OTEL_EXPORTER_OTLP_ENDPOINT?.trim();
@@ -44,6 +46,13 @@ export async function withAgentSpan<T>(
       span.end();
     }
   });
+}
+
+export function recordMCPSessionDead(kind: DeadSessionKind): void {
+  console.error(`agent: MCP session dead (${kind})`);
+  const span = trace.getTracer("vault-guardian/agent").startSpan("agent.mcp");
+  span.setStatus({ code: SpanStatusCode.ERROR, message: "MCP session dead" });
+  span.end();
 }
 
 export async function shutdownAgentTelemetry(sdk: NodeSDK): Promise<void> {

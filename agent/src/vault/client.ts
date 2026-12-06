@@ -4,6 +4,7 @@
 import type { ToolSet } from "ai";
 import { createMCPClient } from "@ai-sdk/mcp";
 
+import { recordMCPSessionDead, type DeadSessionKind } from "../telemetry.ts";
 import { loginsFromList, readToolJson, type Login, type ToolResult } from "./items.ts";
 
 export type VaultSession = {
@@ -44,6 +45,14 @@ export async function connectVault(
   });
 }
 
+export function sessionFromClient(client: ToolCaller): VaultSession {
+  return sessionFromCaller({
+    tools: () => noteDeadSession(async () => noteToolExecutors(await client.tools())),
+    callTool: (args) => noteDeadSession(() => client.callTool(args)),
+    close: () => client.close(),
+  });
+}
+
 export function sessionFromCaller(caller: ToolCaller): VaultSession {
   return {
     tools: () => caller.tools(),
@@ -59,9 +68,52 @@ export function sessionFromCaller(caller: ToolCaller): VaultSession {
 
 async function connectStreamableHttp(config: VaultConnectConfig): Promise<VaultSession> {
   const client = await createMCPClient(config);
-  return sessionFromCaller({
+  return sessionFromClient({
     tools: () => client.tools(),
     callTool: (args) => client.callTool(args),
     close: () => client.close(),
   });
+}
+
+async function noteDeadSession<T>(run: () => Promise<T>): Promise<T> {
+  try {
+    return await run();
+  } catch (err) {
+    const kind = deadSessionKind(err) ?? deadSessionKind(causeOf(err));
+    if (kind) recordMCPSessionDead(kind);
+    throw err;
+  }
+}
+
+function noteToolExecutors(tools: ToolSet): ToolSet {
+  const noted: ToolSet = { ...tools };
+  for (const [name, tool] of Object.entries(tools)) {
+    if (!tool?.execute) continue;
+    const execute = tool.execute;
+    noted[name] = {
+      ...tool,
+      execute: (input, options) => noteDeadSession(() => execute(input, options)),
+    };
+  }
+  return noted;
+}
+
+function deadSessionKind(err: unknown): DeadSessionKind | null {
+  if (err == null) return null;
+  const message = err instanceof Error ? err.message : "";
+  if (message.includes("invalid during session initialization")) return "uninitialized";
+  if (statusOf(err) === 404 || message.includes("session not found") || message.includes("session expired")) {
+    return "missing";
+  }
+  return null;
+}
+
+function causeOf(err: unknown): unknown {
+  if (typeof err !== "object" || err === null || !("cause" in err)) return undefined;
+  return err.cause;
+}
+
+function statusOf(err: unknown): number | undefined {
+  if (typeof err !== "object" || err === null || !("statusCode" in err)) return undefined;
+  return typeof err.statusCode === "number" ? err.statusCode : undefined;
 }

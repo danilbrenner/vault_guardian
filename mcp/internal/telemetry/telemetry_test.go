@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/codes"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 )
@@ -35,6 +36,30 @@ func TestMCPSpansHaveNoAttributesOrEvents(t *testing.T) {
 		if len(span.Attributes) != 0 || len(span.Events) != 0 {
 			t.Errorf("span %q recorded content: attributes=%v events=%v", span.Name, span.Attributes, span.Events)
 		}
+	}
+}
+
+func TestRecordSessionFailureHasNoAttributesOrEvents(t *testing.T) {
+	exporter := tracetest.NewInMemoryExporter()
+	provider := sdktrace.NewTracerProvider(sdktrace.WithSyncer(exporter))
+	otel.SetTracerProvider(provider)
+	t.Cleanup(func() {
+		if err := provider.Shutdown(context.Background()); err != nil {
+			t.Errorf("shutdown provider: %v", err)
+		}
+	})
+
+	RecordSessionFailure(context.Background(), SessionMissing)
+	spans := exporter.GetSpans()
+	if len(spans) != 1 {
+		t.Fatalf("spans = %d, want 1", len(spans))
+	}
+	span := spans[0]
+	if span.Name != "mcp.session" || span.Status.Code != codes.Error || span.Status.Description != string(SessionMissing) {
+		t.Fatalf("span = %#v", span)
+	}
+	if len(span.Attributes) != 0 || len(span.Events) != 0 {
+		t.Fatalf("span recorded content: attributes=%v events=%v", span.Attributes, span.Events)
 	}
 }
 

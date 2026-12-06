@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracehttp"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	apitrace "go.opentelemetry.io/otel/trace"
@@ -47,6 +48,22 @@ func StartServe(ctx context.Context) (context.Context, apitrace.Span) {
 // StartVaultRefresh starts a static-name span for a vault refresh.
 func StartVaultRefresh(ctx context.Context) (context.Context, apitrace.Span) {
 	return otel.Tracer("vault-guardian/mcp").Start(ctx, "vault.refresh")
+}
+
+// SessionFailure is the static description of a rejected MCP session call.
+// It is not a request body, session id, or tool argument.
+type SessionFailure string
+
+const (
+	SessionUninitialized SessionFailure = "method invalid during initialization"
+	SessionMissing       SessionFailure = "session not found"
+)
+
+// RecordSessionFailure records a content-free error span for a rejected session call.
+func RecordSessionFailure(ctx context.Context, failure SessionFailure) {
+	_, span := otel.Tracer("vault-guardian/mcp").Start(ctx, "mcp.session")
+	span.SetStatus(codes.Error, string(failure))
+	span.End()
 }
 
 func traceEndpoint(endpoint string) (string, error) {
