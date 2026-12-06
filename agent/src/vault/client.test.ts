@@ -71,7 +71,7 @@ test("session sync invokes force_sync and propagates MCP errors", async () => {
   await assert.rejects(() => failed.sync(), /sync failed/);
 });
 
-test("a dead MCP session is logged by kind and the call still fails", async () => {
+test("an MCP communication failure is logged and the call still fails", async () => {
   const secret = "session-secret-value";
   const errors: string[] = [];
   const original = console.error;
@@ -102,11 +102,22 @@ test("a dead MCP session is logged by kind and the call still fails", async () =
     if (!execute) throw new Error("missing execute");
     await assert.rejects(() => execute({}, {}), /invalid during session initialization/);
     await assert.rejects(() => session.sync(), /session not found/);
-    assert.deepEqual(errors, [
-      "agent: MCP session dead (uninitialized)",
-      "agent: MCP session dead (missing)",
+    const refused = Object.assign(new TypeError("fetch failed"), {
+      cause: Object.assign(new Error(`connect ${secret}`), { code: "ECONNREFUSED" }),
+    });
+    const down = sessionFromClient({
+      tools: async () => ({}) as ToolSet,
+      callTool: async () => { throw refused; },
+      close: async () => {},
+    });
+    await assert.rejects(() => down.sync(), /fetch failed/);
+    assert.deepEqual(errors.map(withoutTraceID), [
+      "agent: MCP communication failed name=MCPClientError",
+      "agent: MCP communication failed name=MCPClientError status=404",
+      "agent: MCP communication failed name=TypeError syscall=ECONNREFUSED",
     ]);
     assert.equal(errors.join("\n").includes(secret), false);
+    assert.equal(errors.join("\n").includes("fetch failed"), false);
 
     const quiet = sessionFromClient({
       tools: async () => ({}) as ToolSet,
@@ -114,7 +125,7 @@ test("a dead MCP session is logged by kind and the call still fails", async () =
       close: async () => {},
     });
     await assert.rejects(() => quiet.sync(), /sync failed/);
-    assert.equal(errors.length, 2);
+    assert.equal(errors.length, 3);
   } finally {
     console.error = original;
   }
@@ -136,6 +147,10 @@ test("the agent process does not read Bitwarden secrets or call the vault by han
   assert.match(client, /createMCPClient/);
   assert.match(client, /type:\s*"http"/);
 });
+
+function withoutTraceID(line: string): string {
+  return line.replace(/ trace_id=[0-9a-f]{32}/, "");
+}
 
 function walk(dir: string): string[] {
   const out: string[] = [];

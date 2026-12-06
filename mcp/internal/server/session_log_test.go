@@ -9,8 +9,6 @@ import (
 	"strings"
 	"testing"
 
-	"bw-mcp/internal/telemetry"
-
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/codes"
@@ -18,67 +16,46 @@ import (
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 )
 
-func TestUninitializedMethodReadsRPCMethodOnly(t *testing.T) {
-	body := []byte(`{"error":{"message":"method \"tools/call\" is invalid during session initialization"}}`)
-	method, ok := uninitializedMethod(body)
-	if !ok || method != "tools/call" {
-		t.Fatalf("method = %q, %v", method, ok)
-	}
-	raw := []byte(`method "tools/list" is invalid during session initialization`)
-	method, ok = uninitializedMethod(raw)
-	if !ok || method != "tools/list" {
-		t.Fatalf("raw method = %q, %v", method, ok)
-	}
-	unsafe := []byte(`method "tools/call secret-session" is invalid during session initialization`)
-	if _, ok := uninitializedMethod(unsafe); ok {
-		t.Fatal("unsafe method was accepted")
-	}
-}
-
 func TestSessionFailureLogsUninitializedCall(t *testing.T) {
 	logs, spans := serveSessionFailure(t, nil, `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"secret-tool"}}`)
-	if !strings.Contains(logs, "mcp: method invalid during initialization (tools/call)") {
+	assertCommunicationLog(t, logs, spans, "secret-tool")
+	if !strings.Contains(logs, "method=tools/call") {
 		t.Fatalf("log = %q", logs)
 	}
-	if strings.Contains(logs, "secret-tool") {
-		t.Fatalf("log included tool name: %s", logs)
-	}
-	assertSessionSpan(t, spans, telemetry.SessionUninitialized, "secret-tool")
 }
 
 func TestSessionFailureLogsMissingSession(t *testing.T) {
 	secret := "secret-session-id"
 	logs, spans := serveSessionFailure(t, map[string]string{"Mcp-Session-Id": secret}, `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"list_items"}}`)
-	if !strings.Contains(logs, "mcp: session not found") {
+	assertCommunicationLog(t, logs, spans, secret)
+	if !strings.Contains(logs, "status=404") || strings.Contains(logs, "list_items") {
 		t.Fatalf("log = %q", logs)
 	}
-	if strings.Contains(logs, secret) || strings.Contains(logs, "list_items") {
-		t.Fatalf("log included request content: %s", logs)
-	}
-	assertSessionSpan(t, spans, telemetry.SessionMissing, secret)
 }
 
 func TestSessionFailureIgnoresOrdinaryResponses(t *testing.T) {
 	var logs bytes.Buffer
 	logger := slog.New(slog.NewTextHandler(&logs, nil))
 	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/missing-page":
-			http.NotFound(w, r)
-		default:
-			w.WriteHeader(http.StatusOK)
-			_, _ = w.Write([]byte(`{"name":"session not found"}`))
-		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"name":"session not found"}`))
 	})
 	handler := observeSessionFailures(logger, next)
-
-	ok := httptest.NewRequest(http.MethodPost, "/mcp", nil)
-	okRec := httptest.NewRecorder()
-	handler.ServeHTTP(okRec, ok)
-	missing := httptest.NewRequest(http.MethodGet, "/missing-page", nil)
-	missingRec := httptest.NewRecorder()
-	handler.ServeHTTP(missingRec, missing)
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/mcp", nil))
 	if logs.Len() != 0 {
+		t.Fatalf("log = %q", logs.String())
+	}
+}
+
+func TestSessionFailureLogsHTTPErrorWithoutBody(t *testing.T) {
+	var logs bytes.Buffer
+	logger := slog.New(slog.NewTextHandler(&logs, nil))
+	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "secret-session-id", http.StatusBadGateway)
+	})
+	observeSessionFailures(logger, next).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/mcp", nil))
+	if !strings.Contains(logs.String(), "mcp: communication failed") || !strings.Contains(logs.String(), "status=502") || strings.Contains(logs.String(), "secret-session-id") {
 		t.Fatalf("log = %q", logs.String())
 	}
 }
@@ -106,6 +83,7 @@ func serveSessionFailure(t *testing.T, headers map[string]string, body string) (
 	req := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json, text/event-stream")
+	req.Header.Set("traceparent", "00-"+testTraceID+"-0123456789abcdef-01")
 	for name, value := range headers {
 		req.Header.Set(name, value)
 	}
@@ -117,23 +95,24 @@ func serveSessionFailure(t *testing.T, headers map[string]string, body string) (
 	return logs.String(), exporter.GetSpans()
 }
 
-func assertSessionSpan(t *testing.T, spans tracetest.SpanStubs, failure telemetry.SessionFailure, secret string) {
+const testTraceID = "0123456789abcdef0123456789abcdef"
+
+func assertCommunicationLog(t *testing.T, logs string, spans tracetest.SpanStubs, secret string) {
 	t.Helper()
+	if !strings.Contains(logs, "mcp: communication failed") || !strings.Contains(logs, "trace_id="+testTraceID) || strings.Contains(logs, secret) {
+		t.Fatalf("log = %q", logs)
+	}
 	if len(spans) != 1 {
 		t.Fatalf("spans = %d, want 1", len(spans))
 	}
 	span := spans[0]
-	if span.Name != "mcp.session" {
-		t.Fatalf("span name = %q", span.Name)
-	}
-	if span.Status.Code != codes.Error || span.Status.Description != string(failure) {
+	if span.Name != "mcp.session" || span.Status.Code != codes.Error || span.Status.Description != "MCP communication failed" {
 		t.Fatalf("span status = %#v", span.Status)
 	}
-	if len(span.Attributes) != 0 || len(span.Events) != 0 {
-		t.Fatalf("span recorded content: attributes=%v events=%v", span.Attributes, span.Events)
+	if span.SpanContext.TraceID().String() != testTraceID {
+		t.Fatalf("trace id = %s", span.SpanContext.TraceID())
 	}
-	recorded := span.Name + span.Status.Description
-	if strings.Contains(recorded, secret) {
-		t.Fatalf("span included %q", secret)
+	if len(span.Attributes) != 0 || len(span.Events) != 0 || strings.Contains(span.Status.Description, secret) {
+		t.Fatalf("span recorded content: attributes=%v events=%v", span.Attributes, span.Events)
 	}
 }

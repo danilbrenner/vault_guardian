@@ -1,7 +1,7 @@
 // OpenTelemetry setup and static-name spans. Span attributes are intentionally
 // omitted so prompts, completions, vault values, and credentials stay private.
 
-import { diag, SpanStatusCode, trace } from "@opentelemetry/api";
+import { diag, SpanStatusCode, trace, type Span } from "@opentelemetry/api";
 import { OTLPTraceExporter } from "@opentelemetry/exporter-trace-otlp-http";
 import { NodeSDK } from "@opentelemetry/sdk-node";
 import { BatchSpanProcessor } from "@opentelemetry/sdk-trace";
@@ -9,8 +9,6 @@ import { OpenTelemetry } from "@ai-sdk/otel";
 import { registerTelemetry } from "ai";
 
 export type AgentSpanName = "agent.reply";
-
-export type DeadSessionKind = "uninitialized" | "missing";
 
 export function startAgentTelemetry(env: NodeJS.ProcessEnv = process.env): NodeSDK {
   diag.disable();
@@ -48,11 +46,65 @@ export async function withAgentSpan<T>(
   });
 }
 
-export function recordMCPSessionDead(kind: DeadSessionKind): void {
-  console.error(`agent: MCP session dead (${kind})`);
-  const span = trace.getTracer("vault-guardian/agent").startSpan("agent.mcp");
-  span.setStatus({ code: SpanStatusCode.ERROR, message: "MCP session dead" });
-  span.end();
+export type MCPFailureFields = {
+  name?: string;
+  status?: number;
+  rpc?: number;
+  syscall?: string;
+};
+
+const failureNames = new Set(["MCPClientError", "TypeError", "AggregateError"]);
+const syscallCodes = new Set([
+  "ECONNREFUSED",
+  "ECONNRESET",
+  "EPIPE",
+  "ETIMEDOUT",
+  "EAI_AGAIN",
+  "ENOTFOUND",
+  "UND_ERR_CONNECT_TIMEOUT",
+  "UND_ERR_HEADERS_TIMEOUT",
+  "UND_ERR_SOCKET",
+]);
+
+export function recordMCPCommunicationFailure(fields: MCPFailureFields = {}): void {
+  const active = trace.getActiveSpan();
+  const span = active ?? trace.getTracer("vault-guardian/agent").startSpan("agent.mcp");
+  span.setStatus({ code: SpanStatusCode.ERROR, message: "MCP communication failed" });
+  console.error(formatMCPFailure(traceIdOf(span), fields));
+  if (!active) span.end();
+}
+
+export function traceparent(): string | undefined {
+  const span = trace.getActiveSpan();
+  const ctx = span?.spanContext();
+  if (!ctx || !trace.isSpanContextValid(ctx)) return undefined;
+  const flags = (ctx.traceFlags & 0x1) === 1 ? "01" : "00";
+  return `00-${ctx.traceId}-${ctx.spanId}-${flags}`;
+}
+
+function traceIdOf(span: Span): string | undefined {
+  const traceId = span.spanContext().traceId;
+  if (!/^[0-9a-f]{32}$/.test(traceId) || /^0+$/.test(traceId)) return undefined;
+  return traceId;
+}
+
+function formatMCPFailure(traceId: string | undefined, fields: MCPFailureFields): string {
+  const parts = ["agent: MCP communication failed"];
+  if (traceId) parts.push(`trace_id=${traceId}`);
+  const name = fields.name !== undefined && failureNames.has(fields.name) ? fields.name : undefined;
+  if (name) parts.push(`name=${name}`);
+  if (isHttpStatus(fields.status)) parts.push(`status=${fields.status}`);
+  if (isRpcCode(fields.rpc)) parts.push(`rpc=${fields.rpc}`);
+  if (fields.syscall !== undefined && syscallCodes.has(fields.syscall)) parts.push(`syscall=${fields.syscall}`);
+  return parts.join(" ");
+}
+
+function isHttpStatus(status: number | undefined): status is number {
+  return typeof status === "number" && Number.isInteger(status) && status >= 100 && status <= 599;
+}
+
+function isRpcCode(code: number | undefined): code is number {
+  return typeof code === "number" && Number.isInteger(code) && code >= -32768 && code <= 32767;
 }
 
 export async function shutdownAgentTelemetry(sdk: NodeSDK): Promise<void> {

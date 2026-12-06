@@ -39,7 +39,7 @@ func TestMCPSpansHaveNoAttributesOrEvents(t *testing.T) {
 	}
 }
 
-func TestRecordSessionFailureHasNoAttributesOrEvents(t *testing.T) {
+func TestRecordCommunicationFailureHasNoAttributesOrEvents(t *testing.T) {
 	exporter := tracetest.NewInMemoryExporter()
 	provider := sdktrace.NewTracerProvider(sdktrace.WithSyncer(exporter))
 	otel.SetTracerProvider(provider)
@@ -49,13 +49,15 @@ func TestRecordSessionFailureHasNoAttributesOrEvents(t *testing.T) {
 		}
 	})
 
-	RecordSessionFailure(context.Background(), SessionMissing)
+	if RecordCommunicationFailure(context.Background()) == "" {
+		t.Fatal("missing trace id")
+	}
 	spans := exporter.GetSpans()
 	if len(spans) != 1 {
 		t.Fatalf("spans = %d, want 1", len(spans))
 	}
 	span := spans[0]
-	if span.Name != "mcp.session" || span.Status.Code != codes.Error || span.Status.Description != string(SessionMissing) {
+	if span.Name != "mcp.session" || span.Status.Code != codes.Error || span.Status.Description != "MCP communication failed" {
 		t.Fatalf("span = %#v", span)
 	}
 	if len(span.Attributes) != 0 || len(span.Events) != 0 {

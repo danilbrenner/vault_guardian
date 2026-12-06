@@ -6,25 +6,28 @@ import (
 	"log/slog"
 	"net/http"
 	"regexp"
-	"strings"
 
 	"bw-mcp/internal/telemetry"
+
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/propagation"
 )
 
 const sessionFailureCapture = 8 << 10
 
-// The SDK logger is discarded because it can carry request bodies. These
-// failures are recognized from the response instead: a JSON-RPC error for an
-// uninitialized call, and the plain 404 body for a missing session.
-var uninitializedMethodPattern = regexp.MustCompile(`method \\?"([A-Za-z][A-Za-z0-9_./-]*)\\?" is invalid during session initialization`)
+// The SDK logger is discarded because it can carry request bodies. A failed
+// exchange is an HTTP error, or a 200 whose body is the uninitialized-call
+// JSON-RPC error. The log carries status, a safe RPC method, and the trace id.
+var uninitializedCallPattern = regexp.MustCompile(`method \\?"([A-Za-z][A-Za-z0-9_./-]*)\\?" is invalid during session initialization`)
 
 func observeSessionFailures(logger *slog.Logger, next http.Handler) http.Handler {
 	if logger == nil {
 		logger = slog.New(slog.DiscardHandler)
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		spy := &sessionSpy{ResponseWriter: w, logger: logger, ctx: r.Context()}
-		next.ServeHTTP(spy, r)
+		ctx := otel.GetTextMapPropagator().Extract(r.Context(), propagation.HeaderCarrier(r.Header))
+		spy := &sessionSpy{ResponseWriter: w, logger: logger, ctx: ctx}
+		next.ServeHTTP(spy, r.WithContext(ctx))
 		spy.finish()
 	})
 }
@@ -66,31 +69,28 @@ func (s *sessionSpy) Write(p []byte) (int, error) {
 }
 
 func (s *sessionSpy) finish() {
-	if s.logged {
+	if s.logged || !s.wrote {
 		return
 	}
-	body := s.buf.Bytes()
-	if s.status == http.StatusNotFound && strings.TrimSpace(string(body)) == "session not found" {
-		s.logMissing()
+	method := uninitializedMethod(s.buf.Bytes())
+	if s.status < http.StatusBadRequest && method == "" {
 		return
 	}
-	if method, ok := uninitializedMethod(body); ok {
-		s.logger.Error("mcp: method invalid during initialization (" + method + ")")
-		telemetry.RecordSessionFailure(s.ctx, telemetry.SessionUninitialized)
-		s.logged = true
+	attrs := []any{"status", s.status}
+	if traceID := telemetry.RecordCommunicationFailure(s.ctx); traceID != "" {
+		attrs = append(attrs, "trace_id", traceID)
 	}
-}
-
-func (s *sessionSpy) logMissing() {
-	s.logger.Error("mcp: session not found")
-	telemetry.RecordSessionFailure(s.ctx, telemetry.SessionMissing)
+	if method != "" {
+		attrs = append(attrs, "method", method)
+	}
+	s.logger.Error("mcp: communication failed", attrs...)
 	s.logged = true
 }
 
-func uninitializedMethod(body []byte) (string, bool) {
-	match := uninitializedMethodPattern.FindSubmatch(body)
+func uninitializedMethod(body []byte) string {
+	match := uninitializedCallPattern.FindSubmatch(body)
 	if match == nil {
-		return "", false
+		return ""
 	}
-	return string(match[1]), true
+	return string(match[1])
 }
