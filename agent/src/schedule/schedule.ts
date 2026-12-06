@@ -8,6 +8,7 @@ import cron, { type ScheduledTask } from "node-cron";
 import { ConfigError, dailyCron, weeklyCron } from "../env.ts";
 import { criticalFindings, findingFingerprint, type Finding } from "../important/findings.ts";
 import { listImportant } from "../important/store.ts";
+import { sendFormatted, type FormattedApi } from "../telegram/telegram.ts";
 import type { Login } from "../vault/items.ts";
 
 export const DAILY_PROMPT =
@@ -82,7 +83,7 @@ export async function runWeekly(deps: {
 }
 
 export function watchVault(options: {
-  bot: { api: { sendMessage: (chatId: number, text: string) => Promise<unknown> } };
+  bot: { api: FormattedApi };
   chatId: number;
   daily: string;
   weekly: string;
@@ -92,7 +93,7 @@ export function watchVault(options: {
   reply: (text: string) => Promise<string>;
   schedule?: CronScheduler;
 }): { stop: () => void } {
-  const send = (text: string) => options.bot.api.sendMessage(options.chatId, text).then(() => undefined);
+  const send = (text: string) => sendFormatted(options.bot.api, options.chatId, text);
   return startScheduler({
     schedule: options.schedule,
     daily: options.daily,

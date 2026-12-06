@@ -77,6 +77,15 @@ test("an update with no chat gets no reply and no log", async () => {
 type Call = { method: string; chatId?: number; text?: string };
 
 function recordedText(payload: object): string | undefined {
+  if (
+    "rich_message" in payload
+    && payload.rich_message !== null
+    && typeof payload.rich_message === "object"
+    && "markdown" in payload.rich_message
+    && payload.rich_message.markdown != null
+  ) {
+    return String(payload.rich_message.markdown);
+  }
   if ("text" in payload && payload.text != null) return String(payload.text);
   if (!("reaction" in payload) || !Array.isArray(payload.reaction)) return undefined;
   const first: unknown = payload.reaction[0];
@@ -89,7 +98,7 @@ function recordedText(payload: object): string | undefined {
 function answered(chatId: number, text: string): Call[] {
   return [
     { method: "setMessageReaction", chatId, text: "👀" },
-    { method: "sendMessage", chatId, text },
+    { method: "sendRichMessage", chatId, text },
     { method: "setMessageReaction", chatId, text: "👍" },
   ];
 }
@@ -117,7 +126,7 @@ async function capture(
       const chatId = "chat_id" in payload ? Number(payload.chat_id) : undefined;
       const text = recordedText(payload);
       calls.push({ method, chatId, text });
-      const result = method === "sendMessage"
+      const result = method === "sendMessage" || method === "sendRichMessage"
         ? {
             message_id: 2,
             date: 1,

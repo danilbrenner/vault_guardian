@@ -127,6 +127,15 @@ test("there is no command dispatcher or stub handler", () => {
 type Call = { method: string; chatId?: number; text?: string };
 
 function recordedText(payload: object): string | undefined {
+  if (
+    "rich_message" in payload
+    && payload.rich_message !== null
+    && typeof payload.rich_message === "object"
+    && "markdown" in payload.rich_message
+    && payload.rich_message.markdown != null
+  ) {
+    return String(payload.rich_message.markdown);
+  }
   if ("text" in payload && payload.text != null) return String(payload.text);
   if (!("reaction" in payload) || !Array.isArray(payload.reaction)) return undefined;
   const first: unknown = payload.reaction[0];
@@ -139,7 +148,7 @@ function recordedText(payload: object): string | undefined {
 function answered(chatId: number, text: string): Call[] {
   return [
     { method: "setMessageReaction", chatId, text: "👀" },
-    { method: "sendMessage", chatId, text },
+    { method: "sendRichMessage", chatId, text },
     { method: "setMessageReaction", chatId, text: "👍" },
   ];
 }
