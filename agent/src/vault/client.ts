@@ -46,6 +46,60 @@ export async function connectVault(
   });
 }
 
+export function holdVaultClient(openClient: () => Promise<ToolCaller>): VaultSession {
+  let current: ToolCaller | undefined;
+  let opening: Promise<ToolCaller> | undefined;
+  let replacing: Promise<ToolCaller> | undefined;
+
+  function open(): Promise<ToolCaller> {
+    if (opening) return opening;
+    const job = openClient().then((next) => {
+      current = next;
+      return next;
+    });
+    opening = job;
+    void job.finally(() => {
+      if (opening === job) opening = undefined;
+    }).catch(() => undefined);
+    return job;
+  }
+
+  function replace(stale: ToolCaller): Promise<ToolCaller> {
+    if (replacing) return replacing;
+    const job = (async () => {
+      if (current === stale) current = undefined;
+      await stale.close().catch(() => undefined);
+      return open();
+    })();
+    replacing = job;
+    void job.finally(() => {
+      if (replacing === job) replacing = undefined;
+    }).catch(() => undefined);
+    return job;
+  }
+
+  async function withClient<T>(run: (client: ToolCaller) => Promise<T>): Promise<T> {
+    const first = current ?? await open();
+    try {
+      return await callMCP(() => run(first));
+    } catch (err) {
+      if (!isDeadSession(err)) throw err;
+      const next = await replace(first);
+      return callMCP(() => run(next));
+    }
+  }
+
+  return sessionFromCaller({
+    tools: () => withClient(async (client) => bindTools(await client.tools(), withClient)),
+    callTool: (args) => withClient((client) => client.callTool(args)),
+    close: async () => {
+      const client = current;
+      current = undefined;
+      if (client) await client.close();
+    },
+  });
+}
+
 export function sessionFromClient(client: ToolCaller): VaultSession {
   return sessionFromCaller({
     tools: () => callMCP(async () => noteToolExecutors(await client.tools())),
@@ -68,17 +122,19 @@ export function sessionFromCaller(caller: ToolCaller): VaultSession {
 }
 
 async function connectStreamableHttp(config: VaultConnectConfig): Promise<VaultSession> {
-  const client = await callMCP(() => createMCPClient({
-    ...config,
-    transport: {
-      ...config.transport,
-      fetch: tracedFetch,
-    },
-  }));
-  return sessionFromClient({
-    tools: () => client.tools(),
-    callTool: (args) => client.callTool(args),
-    close: () => client.close(),
+  return holdVaultClient(async () => {
+    const client = await createMCPClient({
+      ...config,
+      transport: {
+        ...config.transport,
+        fetch: tracedFetch,
+      },
+    });
+    return {
+      tools: () => client.tools(),
+      callTool: (args) => client.callTool(args),
+      close: () => client.close(),
+    };
   });
 }
 
@@ -163,6 +219,31 @@ function isRpcCode(code: number | undefined): code is number {
   return typeof code === "number" && Number.isInteger(code) && code >= -32768 && code <= 32767;
 }
 
+function bindTools(
+  tools: ToolSet,
+  call: <T>(run: (client: ToolCaller) => Promise<T>) => Promise<T>,
+): ToolSet {
+  const bound: ToolSet = { ...tools };
+  for (const [name, tool] of Object.entries(tools)) {
+    if (!tool?.execute) continue;
+    bound[name] = {
+      ...tool,
+      execute: (input) => call((client) => client.callTool({
+        name,
+        arguments: argumentsOf(input),
+      })),
+    };
+  }
+  return bound;
+}
+
+function argumentsOf(input: unknown): Record<string, unknown> {
+  if (typeof input === "object" && input !== null && !Array.isArray(input)) {
+    return input as Record<string, unknown>;
+  }
+  return {};
+}
+
 function noteToolExecutors(tools: ToolSet): ToolSet {
   const noted: ToolSet = { ...tools };
   for (const [name, tool] of Object.entries(tools)) {
@@ -174,6 +255,25 @@ function noteToolExecutors(tools: ToolSet): ToolSet {
     };
   }
   return noted;
+}
+
+function isDeadSession(err: unknown, depth = 0): boolean {
+  if (err == null || depth > 4) return false;
+  const message = err instanceof Error ? err.message : "";
+  if (message.includes("invalid during session initialization")) return true;
+  if (message.includes("session not found") || message.includes("session expired")) return true;
+  if (statusOf(err) === 404) return true;
+  if (typeof err !== "object") return false;
+  if ("cause" in err && isDeadSession(err.cause, depth + 1)) return true;
+  if ("errors" in err && Array.isArray(err.errors)) {
+    return err.errors.some((item) => isDeadSession(item, depth + 1));
+  }
+  return false;
+}
+
+function statusOf(err: unknown): number | undefined {
+  if (typeof err !== "object" || err === null || !("statusCode" in err)) return undefined;
+  return typeof err.statusCode === "number" ? err.statusCode : undefined;
 }
 
 function isCommunicationFailure(err: unknown, depth = 0): boolean {

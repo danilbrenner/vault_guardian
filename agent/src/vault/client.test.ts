@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 import type { ToolSet } from "ai";
 import { MCPClientError } from "@ai-sdk/mcp";
 
-import { connectVault, sessionFromCaller, sessionFromClient } from "./client.ts";
+import { connectVault, holdVaultClient, sessionFromCaller, sessionFromClient } from "./client.ts";
 
 const FORBIDDEN = [
   "BW_CLIENTID",
@@ -126,6 +126,118 @@ test("an MCP communication failure is logged and the call still fails", async ()
     });
     await assert.rejects(() => quiet.sync(), /sync failed/);
     assert.equal(errors.length, 3);
+  } finally {
+    console.error = original;
+  }
+});
+
+test("a dead MCP session reconnects once and a recovered call keeps the log", async () => {
+  const errors: string[] = [];
+  const original = console.error;
+  console.error = (...args: unknown[]) => { errors.push(args.map(String).join(" ")); };
+  const closed: number[] = [];
+  let opens = 0;
+  try {
+    const session = holdVaultClient(async () => {
+      const generation = ++opens;
+      return {
+        tools: async () => ({
+          list_items: { execute: async () => ({ unexpected: true }) },
+        }) as unknown as ToolSet,
+        callTool: async () => {
+          if (generation === 1) {
+            throw new MCPClientError({
+              message: 'method "tools/call" is invalid during session initialization',
+            });
+          }
+          return { structuredContent: { synced_at: "2026-01-01T00:00:00Z" } };
+        },
+        close: async () => { closed.push(generation); },
+      };
+    });
+    await session.sync();
+    const tools = await session.tools();
+    const execute = tools.list_items?.execute as ((input: unknown) => Promise<unknown>) | undefined;
+    if (!execute) throw new Error("missing execute");
+    await execute({});
+    assert.equal(opens, 2);
+    assert.deepEqual(closed, [1]);
+    assert.equal(errors.length, 1);
+    assert.match(errors[0] ?? "", /agent: MCP communication failed name=MCPClientError/);
+  } finally {
+    console.error = original;
+  }
+});
+
+test("overlapping dead sessions share one reconnect", async () => {
+  const original = console.error;
+  console.error = () => {};
+  let opens = 0;
+  let release: () => void = () => {};
+  const started = new Promise<void>((resolve) => { release = resolve; });
+  const session = holdVaultClient(async () => {
+    const generation = ++opens;
+    if (generation === 1) await started;
+    return {
+      tools: async () => ({}) as ToolSet,
+      callTool: async () => {
+        if (generation === 1) throw new MCPClientError({ message: "session not found", statusCode: 404 });
+        return { structuredContent: { synced_at: "2026-01-01T00:00:00Z" } };
+      },
+      close: async () => {},
+    };
+  });
+  const first = session.sync();
+  const second = session.sync();
+  release();
+  try {
+    await Promise.all([first, second]);
+    assert.equal(opens, 2);
+  } finally {
+    console.error = original;
+  }
+});
+
+test("a failed reconnect leaves no client and a tool error does not reconnect", async () => {
+  const original = console.error;
+  console.error = () => {};
+  let opens = 0;
+  const session = holdVaultClient(async () => {
+    opens += 1;
+    if (opens === 2) throw new Error("handshake failed");
+    return {
+      tools: async () => ({}) as ToolSet,
+      callTool: async () => {
+        if (opens === 1) throw new MCPClientError({ message: "The MCP session expired", statusCode: 404 });
+        return { isError: true, content: [{ type: "text", text: "sync failed" }] };
+      },
+      close: async () => {},
+    };
+  });
+  try {
+    await assert.rejects(() => session.sync(), /handshake failed/);
+    await assert.rejects(() => session.sync(), /sync failed/);
+    assert.equal(opens, 3);
+  } finally {
+    console.error = original;
+  }
+});
+
+test("a refused connection does not open another client", async () => {
+  const original = console.error;
+  console.error = () => {};
+  let opens = 0;
+  const session = holdVaultClient(async () => {
+    opens += 1;
+    return {
+      tools: async () => ({}) as ToolSet,
+      callTool: async () => { throw Object.assign(new TypeError("fetch failed"), { code: "ECONNREFUSED" }); },
+      close: async () => {},
+    };
+  });
+  try {
+    await assert.rejects(() => session.sync(), /fetch failed/);
+    assert.equal(opens, 1);
   } finally {
     console.error = original;
   }
