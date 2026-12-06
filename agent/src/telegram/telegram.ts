@@ -1,13 +1,32 @@
 // Telegram client. grammY long polling only.
 // Do not call the Telegram HTTP API from this process, and do not add another client.
 
-import { Bot, type Context } from "grammy";
-import type { BotCommand, MessageEntity } from "grammy/types";
+import { Bot, GrammyError, type Context } from "grammy";
+import type { BotCommand, MessageEntity, ReplyParameters } from "grammy/types";
 
 import { allowOnly, type DropLog } from "./allowlist.ts";
 import { registerCommands } from "./commands.ts";
 
 export type Reply = (text: string) => Promise<string>;
+
+export type OutgoingOptions = {
+  reply_parameters?: ReplyParameters;
+};
+
+export type FormattedApi = {
+  sendRichMessage: (
+    chatId: number,
+    richMessage: { markdown: string; skip_entity_detection: true },
+    other?: OutgoingOptions,
+  ) => Promise<unknown>;
+  sendMessage: (
+    chatId: number,
+    text: string,
+    other?: OutgoingOptions,
+  ) => Promise<unknown>;
+};
+
+const FAILURE_REPLY = "I couldn't complete that request. Please try again.";
 
 const MAX_QUOTE_LENGTH = 1_024;
 const QUOTE_ENTITY_TYPES = new Set<MessageEntity["type"]>([
@@ -36,18 +55,17 @@ export function createBot(
   bot.use(allowOnly(options.allowedChatId, options.log));
   bot.on("message:text", async (ctx) => {
     await reactSafely(ctx, "👀");
+    const replyParameters: ReplyParameters = {
+      message_id: ctx.message.message_id,
+      ...boundedQuote(ctx.message.text, ctx.message.entities),
+    };
     try {
       const reply = await options.reply(ctx.message.text);
-      await ctx.reply(reply, {
-        reply_parameters: {
-          message_id: ctx.message.message_id,
-          ...boundedQuote(ctx.message.text, ctx.message.entities),
-        },
-      });
+      await sendFormatted(ctx.api, ctx.message.chat.id, reply, { reply_parameters: replyParameters });
     } catch (err) {
       logTelegramError("message", err);
       try {
-        await ctx.reply("I couldn't complete that request. Please try again.");
+        await sendFormatted(ctx.api, ctx.message.chat.id, FAILURE_REPLY, { reply_parameters: replyParameters });
       } catch (replyErr) {
         logTelegramError("failure reply", replyErr);
       }
@@ -56,6 +74,28 @@ export function createBot(
     await reactSafely(ctx, "👍");
   });
   return bot;
+}
+
+export async function sendFormatted(
+  api: FormattedApi,
+  chatId: number,
+  text: string,
+  other?: OutgoingOptions,
+): Promise<void> {
+  try {
+    await api.sendRichMessage(chatId, { markdown: text, skip_entity_detection: true }, other);
+  } catch (err) {
+    if (!isFormattingRejection(err)) throw err;
+    await api.sendMessage(chatId, text, other);
+  }
+}
+
+function isFormattingRejection(err: unknown): err is GrammyError {
+  if (!(err instanceof GrammyError) || err.error_code !== 400) return false;
+  const description = err.description.toLowerCase();
+  return description.includes("can't parse")
+    || description.includes("rich_message_text_invalid")
+    || description.includes("can't find end of");
 }
 
 async function reactSafely(ctx: Context, emoji: "👀" | "👍"): Promise<void> {

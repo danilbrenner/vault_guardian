@@ -266,7 +266,7 @@ Important: 8
 
 ### 4.6 Stack
 
-- **Telegram:** grammY. Long polling only. No webhook, and no direct calls to `api.telegram.org`.
+- **Telegram:** grammY. Long polling only. No webhook, and no direct calls to `api.telegram.org`. Outgoing text, including scheduled pushes and the failure sentence, is `sendRichMessage` with the text in `rich_message.markdown` and `skip_entity_detection: true`. A formatting 400 is resent once as plain `sendMessage` with the same text and reply parameters. The report template is unchanged; numbered lines may render as lists.
 - **Model:** Vercel AI SDK (`ai`) with the OpenAI provider (`@ai-sdk/openai`). No other provider in v1. `OPENAI_API_KEY` and `OPENAI_MODEL` are required; a missing value fails closed. Do not call the OpenAI HTTP API directly.
 - **Telemetry:** OpenTelemetry traces in both containers. The agent also registers the AI SDK OpenTelemetry integration (`@ai-sdk/otel`). Export OTLP when `OTEL_EXPORTER_OTLP_ENDPOINT` is set. No endpoint means no exporter, and the process still starts. Spans and logs must not carry message text, prompts, completions, vault fields, passwords, session tokens, or API keys.
 

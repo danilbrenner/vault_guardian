@@ -4,6 +4,8 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 
+import { GrammyError } from "grammy";
+
 import { ConfigError } from "../env.ts";
 import { findingFingerprint, type Finding } from "../important/findings.ts";
 import { saveImportant } from "../important/store.ts";
@@ -226,13 +228,20 @@ test("the weekly run sends /report through the agent to the allowed chat", async
   const state = await tempFile("important.csv.findings");
   const prompts: string[] = [];
   const events: string[] = [];
-  const sent: Array<{ chatId: number; text: string }> = [];
+  const sent: Array<{ chatId: number; text: string; skipEntityDetection: boolean }> = [];
   let weeklyRun: (() => Promise<void>) | undefined;
   const handle = watchVault({
     bot: {
       api: {
-        sendMessage: async (chatId, text) => {
-          sent.push({ chatId, text: String(text) });
+        sendRichMessage: async (chatId, rich) => {
+          sent.push({
+            chatId,
+            text: rich.markdown,
+            skipEntityDetection: rich.skip_entity_detection,
+          });
+        },
+        sendMessage: async () => {
+          throw new Error("plain send");
         },
       },
     },
@@ -257,7 +266,7 @@ test("the weekly run sends /report through the agent to the allowed chat", async
   handle.stop();
   assert.deepEqual(prompts, ["/report"]);
   assert.deepEqual(events, ["refresh", "/report"]);
-  assert.deepEqual(sent, [{ chatId: 42, text: "weekly body" }]);
+  assert.deepEqual(sent, [{ chatId: 42, text: "weekly body", skipEntityDetection: true }]);
   assert.equal(await readFindingsState(state), null);
   await rm(path.dirname(state), { recursive: true, force: true });
 });
@@ -267,7 +276,12 @@ test("the daily check refreshes before reading findings", async () => {
   const events: string[] = [];
   let dailyRun: (() => Promise<void>) | undefined;
   const handle = watchVault({
-    bot: { api: { sendMessage: async () => {} } },
+    bot: {
+      api: {
+        sendRichMessage: async () => {},
+        sendMessage: async () => {},
+      },
+    },
     chatId: 42,
     daily: "0 8 * * *",
     weekly: "0 8 * * 1",
@@ -288,6 +302,90 @@ test("the daily check refreshes before reading findings", async () => {
   assert.deepEqual(events, ["refresh", "findings"]);
   await rm(path.dirname(state), { recursive: true, force: true });
 });
+
+test("a scheduled formatting rejection is resent as plain text", async () => {
+  const state = await tempFile("important.csv.findings");
+  const sent: string[] = [];
+  let weeklyRun: (() => Promise<void>) | undefined;
+  const handle = watchVault({
+    bot: {
+      api: {
+        sendRichMessage: async () => {
+          throw formattingRejection("Bad Request: can't parse rich message");
+        },
+        sendMessage: async (_chatId, text) => {
+          sent.push(String(text));
+        },
+      },
+    },
+    chatId: 42,
+    daily: "0 8 * * *",
+    weekly: "0 8 * * 1",
+    refresh: async () => {},
+    findings: async () => [],
+    stateFile: state,
+    reply: async () => "weekly body",
+    schedule: (expression, run) => {
+      if (expression === "0 8 * * 1") weeklyRun = run;
+      return { stop: () => {} };
+    },
+  });
+  await weeklyRun?.();
+  await waitFor(() => sent.length > 0);
+  handle.stop();
+  assert.deepEqual(sent, ["weekly body"]);
+  await rm(path.dirname(state), { recursive: true, force: true });
+});
+
+test("a scheduled non-formatting failure is logged and not resent", async () => {
+  const state = await tempFile("important.csv.findings");
+  const sent: string[] = [];
+  const errors: string[] = [];
+  const original = console.error;
+  console.error = (...args: unknown[]) => { errors.push(args.map(String).join(" ")); };
+  let weeklyRun: (() => Promise<void>) | undefined;
+  try {
+    const handle = watchVault({
+      bot: {
+        api: {
+          sendRichMessage: async () => {
+            throw formattingRejection("Bad Request: RICH_MESSAGE_TEXT_TOO_LONG");
+          },
+          sendMessage: async (_chatId, text) => {
+            sent.push(String(text));
+          },
+        },
+      },
+      chatId: 42,
+      daily: "0 8 * * *",
+      weekly: "0 8 * * 1",
+      refresh: async () => {},
+      findings: async () => [],
+      stateFile: state,
+      reply: async () => "weekly body",
+      schedule: (expression, run) => {
+        if (expression === "0 8 * * 1") weeklyRun = run;
+        return { stop: () => {} };
+      },
+    });
+    await weeklyRun?.();
+    await waitFor(() => errors.length > 0);
+    handle.stop();
+    assert.deepEqual(sent, []);
+    assert.deepEqual(errors, ["scheduler: GrammyError"]);
+  } finally {
+    console.error = original;
+    await rm(path.dirname(state), { recursive: true, force: true });
+  }
+});
+
+function formattingRejection(description: string): GrammyError {
+  return new GrammyError("Call to 'sendRichMessage' failed!", {
+    ok: false,
+    error_code: 400,
+    description,
+  }, "sendRichMessage", {});
+}
 
 function finding(overrides: Partial<Finding> & { id: string }): Finding {
   return {
