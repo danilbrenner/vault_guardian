@@ -5,8 +5,9 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
 import type { ToolSet } from "ai";
+import { MCPClientError } from "@ai-sdk/mcp";
 
-import { connectVault, sessionFromCaller } from "./client.ts";
+import { connectVault, holdVaultClient, sessionFromCaller, sessionFromClient } from "./client.ts";
 
 const FORBIDDEN = [
   "BW_CLIENTID",
@@ -70,6 +71,178 @@ test("session sync invokes force_sync and propagates MCP errors", async () => {
   await assert.rejects(() => failed.sync(), /sync failed/);
 });
 
+test("an MCP communication failure is logged and the call still fails", async () => {
+  const secret = "session-secret-value";
+  const errors: string[] = [];
+  const original = console.error;
+  console.error = (...args: unknown[]) => { errors.push(args.map(String).join(" ")); };
+  try {
+    const session = sessionFromClient({
+      tools: async () => ({
+        list_items: {
+          execute: async () => {
+            throw new MCPClientError({
+              message: `method "tools/call" is invalid during session initialization ${secret}`,
+              responseBody: secret,
+            });
+          },
+        },
+      }) as unknown as ToolSet,
+      callTool: async () => {
+        throw new MCPClientError({
+          message: `MCP HTTP Transport Error: POSTing to endpoint (HTTP 404): session not found ${secret}`,
+          statusCode: 404,
+          responseBody: secret,
+        });
+      },
+      close: async () => {},
+    });
+    const tools = await session.tools();
+    const execute = tools.list_items?.execute as ((input: unknown, options: unknown) => Promise<unknown>) | undefined;
+    if (!execute) throw new Error("missing execute");
+    await assert.rejects(() => execute({}, {}), /invalid during session initialization/);
+    await assert.rejects(() => session.sync(), /session not found/);
+    const refused = Object.assign(new TypeError("fetch failed"), {
+      cause: Object.assign(new Error(`connect ${secret}`), { code: "ECONNREFUSED" }),
+    });
+    const down = sessionFromClient({
+      tools: async () => ({}) as ToolSet,
+      callTool: async () => { throw refused; },
+      close: async () => {},
+    });
+    await assert.rejects(() => down.sync(), /fetch failed/);
+    assert.deepEqual(errors.map(withoutTraceID), [
+      "agent: MCP communication failed name=MCPClientError",
+      "agent: MCP communication failed name=MCPClientError status=404",
+      "agent: MCP communication failed name=TypeError syscall=ECONNREFUSED",
+    ]);
+    assert.equal(errors.join("\n").includes(secret), false);
+    assert.equal(errors.join("\n").includes("fetch failed"), false);
+
+    const quiet = sessionFromClient({
+      tools: async () => ({}) as ToolSet,
+      callTool: async () => { throw new Error(`sync failed ${secret}`); },
+      close: async () => {},
+    });
+    await assert.rejects(() => quiet.sync(), /sync failed/);
+    assert.equal(errors.length, 3);
+  } finally {
+    console.error = original;
+  }
+});
+
+test("a dead MCP session reconnects once and a recovered call keeps the log", async () => {
+  const errors: string[] = [];
+  const original = console.error;
+  console.error = (...args: unknown[]) => { errors.push(args.map(String).join(" ")); };
+  const closed: number[] = [];
+  let opens = 0;
+  try {
+    const session = holdVaultClient(async () => {
+      const generation = ++opens;
+      return {
+        tools: async () => ({
+          list_items: { execute: async () => ({ unexpected: true }) },
+        }) as unknown as ToolSet,
+        callTool: async () => {
+          if (generation === 1) {
+            throw new MCPClientError({
+              message: 'method "tools/call" is invalid during session initialization',
+            });
+          }
+          return { structuredContent: { synced_at: "2026-01-01T00:00:00Z" } };
+        },
+        close: async () => { closed.push(generation); },
+      };
+    });
+    await session.sync();
+    const tools = await session.tools();
+    const execute = tools.list_items?.execute as ((input: unknown) => Promise<unknown>) | undefined;
+    if (!execute) throw new Error("missing execute");
+    await execute({});
+    assert.equal(opens, 2);
+    assert.deepEqual(closed, [1]);
+    assert.equal(errors.length, 1);
+    assert.match(errors[0] ?? "", /agent: MCP communication failed name=MCPClientError/);
+  } finally {
+    console.error = original;
+  }
+});
+
+test("overlapping dead sessions share one reconnect", async () => {
+  const original = console.error;
+  console.error = () => {};
+  let opens = 0;
+  let release: () => void = () => {};
+  const started = new Promise<void>((resolve) => { release = resolve; });
+  const session = holdVaultClient(async () => {
+    const generation = ++opens;
+    if (generation === 1) await started;
+    return {
+      tools: async () => ({}) as ToolSet,
+      callTool: async () => {
+        if (generation === 1) throw new MCPClientError({ message: "session not found", statusCode: 404 });
+        return { structuredContent: { synced_at: "2026-01-01T00:00:00Z" } };
+      },
+      close: async () => {},
+    };
+  });
+  const first = session.sync();
+  const second = session.sync();
+  release();
+  try {
+    await Promise.all([first, second]);
+    assert.equal(opens, 2);
+  } finally {
+    console.error = original;
+  }
+});
+
+test("a failed reconnect leaves no client and a tool error does not reconnect", async () => {
+  const original = console.error;
+  console.error = () => {};
+  let opens = 0;
+  const session = holdVaultClient(async () => {
+    opens += 1;
+    if (opens === 2) throw new Error("handshake failed");
+    return {
+      tools: async () => ({}) as ToolSet,
+      callTool: async () => {
+        if (opens === 1) throw new MCPClientError({ message: "The MCP session expired", statusCode: 404 });
+        return { isError: true, content: [{ type: "text", text: "sync failed" }] };
+      },
+      close: async () => {},
+    };
+  });
+  try {
+    await assert.rejects(() => session.sync(), /handshake failed/);
+    await assert.rejects(() => session.sync(), /sync failed/);
+    assert.equal(opens, 3);
+  } finally {
+    console.error = original;
+  }
+});
+
+test("a refused connection does not open another client", async () => {
+  const original = console.error;
+  console.error = () => {};
+  let opens = 0;
+  const session = holdVaultClient(async () => {
+    opens += 1;
+    return {
+      tools: async () => ({}) as ToolSet,
+      callTool: async () => { throw Object.assign(new TypeError("fetch failed"), { code: "ECONNREFUSED" }); },
+      close: async () => {},
+    };
+  });
+  try {
+    await assert.rejects(() => session.sync(), /fetch failed/);
+    assert.equal(opens, 1);
+  } finally {
+    console.error = original;
+  }
+});
+
 test("the agent process does not read Bitwarden secrets or call the vault by hand", () => {
   const root = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
   for (const file of walk(root)) {
@@ -86,6 +259,10 @@ test("the agent process does not read Bitwarden secrets or call the vault by han
   assert.match(client, /createMCPClient/);
   assert.match(client, /type:\s*"http"/);
 });
+
+function withoutTraceID(line: string): string {
+  return line.replace(/ trace_id=[0-9a-f]{32}/, "");
+}
 
 function walk(dir: string): string[] {
   const out: string[] = [];

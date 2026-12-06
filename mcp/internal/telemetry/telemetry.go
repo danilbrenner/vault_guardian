@@ -9,12 +9,18 @@ import (
 	"strings"
 
 	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracehttp"
+	"go.opentelemetry.io/otel/propagation"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	apitrace "go.opentelemetry.io/otel/trace"
 )
 
 const endpointEnv = "OTEL_EXPORTER_OTLP_ENDPOINT"
+
+func init() {
+	otel.SetTextMapPropagator(propagation.TraceContext{})
+}
 
 // Setup installs a tracer provider. It does not create an exporter unless an
 // OTLP endpoint is configured.
@@ -47,6 +53,19 @@ func StartServe(ctx context.Context) (context.Context, apitrace.Span) {
 // StartVaultRefresh starts a static-name span for a vault refresh.
 func StartVaultRefresh(ctx context.Context) (context.Context, apitrace.Span) {
 	return otel.Tracer("vault-guardian/mcp").Start(ctx, "vault.refresh")
+}
+
+// RecordCommunicationFailure records a content-free error span for a failed MCP exchange.
+// It returns the trace id when the span has one, so the log can join the agent.
+func RecordCommunicationFailure(ctx context.Context) string {
+	_, span := otel.Tracer("vault-guardian/mcp").Start(ctx, "mcp.session")
+	span.SetStatus(codes.Error, "MCP communication failed")
+	defer span.End()
+	sc := span.SpanContext()
+	if !sc.HasTraceID() {
+		return ""
+	}
+	return sc.TraceID().String()
 }
 
 func traceEndpoint(endpoint string) (string, error) {
