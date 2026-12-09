@@ -228,6 +228,8 @@ string,optional string
 | `/forget`        | Remove one or more items from important          |
 | Free-form text   | Natural language questions about the vault       |
 
+`/help`, `/start`, `/sync`, and `/status` are answered without a model call. `/start` is the same text as `/help`. `/sync` is one `force_sync`. `/status` is one `cache_status` and does not sync. There is still no grammY command handler. `/report`, `/important`, `/forget`, and free-form text still go to the model. The weekly run still sends `/report` through that path.
+
 ### 4.4 Report Format
 
 ```

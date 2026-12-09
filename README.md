@@ -25,7 +25,7 @@ The bot does not start without `ALLOWED_CHAT_ID`. After it is running, a message
 
 Each message in that chat gets one completed reply. The bot does not stream. Set `OPENAI_API_KEY` and `OPENAI_MODEL` in `agent/.env`. Copy `agent/.env.example` to `agent/.env`. The process does not start if either value is missing. It never asks for a password.
 
-`/report`, `/sync`, `/status`, `/important`, `/forget`, `/start`, and `/help` are ordinary messages. They go to the same reply as any other text. There is no separate command handler.
+`/help`, `/start`, `/sync`, and `/status` are answered without a model call. There is still no separate command handler. `/report`, `/important`, `/forget`, and other text go to the model.
 
 Set `MCP_BASE_URL` to the MCP server origin, such as `http://localhost:8080`. The agent uses Streamable HTTP at `/mcp`. It has no Bitwarden credentials and does not read the MCP secret files.
 

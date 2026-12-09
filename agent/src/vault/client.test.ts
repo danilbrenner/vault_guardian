@@ -31,7 +31,13 @@ test("connectVault uses streamable HTTP and does not follow redirects", async ()
     return {
       tools: async () => ({ list_items: { description: "list" } }) as unknown as ToolSet,
       listItems: async () => [],
-      sync: async () => {},
+      sync: async () => ({ synced_at: "2026-11-29T08:00:00Z", items_count: 1 }),
+      status: async () => ({
+        last_sync: null,
+        cache_age_minutes: 0,
+        items_in_cache: 0,
+        bw_status: "unlocked",
+      }),
       close: async () => {},
     };
   });
@@ -61,7 +67,7 @@ test("session sync invokes force_sync and propagates MCP errors", async () => {
     },
     close: async () => {},
   });
-  await session.sync();
+  assert.deepEqual(await session.sync(), { synced_at: "2026-11-29T08:00:00Z", items_count: 1 });
   assert.deepEqual(toolCalls, ["force_sync"]);
   const failed = sessionFromCaller({
     tools: async () => ({}) as ToolSet,
@@ -69,6 +75,44 @@ test("session sync invokes force_sync and propagates MCP errors", async () => {
     close: async () => {},
   });
   await assert.rejects(() => failed.sync(), /sync failed/);
+  await assert.rejects(() => failed.status(), /sync failed/);
+});
+
+test("session status invokes cache_status and does not sync", async () => {
+  const toolCalls: string[] = [];
+  const session = sessionFromCaller({
+    tools: async () => ({}) as ToolSet,
+    callTool: async ({ name }) => {
+      toolCalls.push(name);
+      return {
+        structuredContent: {
+          last_sync: null,
+          cache_age_minutes: 3,
+          items_in_cache: 4,
+          bw_status: "locked",
+        },
+      };
+    },
+    close: async () => {},
+  });
+  assert.deepEqual(await session.status(), {
+    last_sync: null,
+    cache_age_minutes: 3,
+    items_in_cache: 4,
+    bw_status: "locked",
+  });
+  assert.deepEqual(toolCalls, ["cache_status"]);
+
+  const bad = sessionFromCaller({
+    tools: async () => ({}) as ToolSet,
+    callTool: async ({ name }) => {
+      if (name === "force_sync") return { structuredContent: { synced_at: "", items_count: 1 } };
+      return { structuredContent: { last_sync: null, cache_age_minutes: 0, items_in_cache: 0, bw_status: "asleep" } };
+    },
+    close: async () => {},
+  });
+  await assert.rejects(() => bad.sync(), /force_sync/);
+  await assert.rejects(() => bad.status(), /cache_status/);
 });
 
 test("an MCP communication failure is logged and the call still fails", async () => {
@@ -150,7 +194,7 @@ test("a dead MCP session reconnects once and a recovered call keeps the log", as
               message: 'method "tools/call" is invalid during session initialization',
             });
           }
-          return { structuredContent: { synced_at: "2026-01-01T00:00:00Z" } };
+          return { structuredContent: { synced_at: "2026-01-01T00:00:00Z", items_count: 1 } };
         },
         close: async () => { closed.push(generation); },
       };
@@ -182,7 +226,7 @@ test("overlapping dead sessions share one reconnect", async () => {
       tools: async () => ({}) as ToolSet,
       callTool: async () => {
         if (generation === 1) throw new MCPClientError({ message: "session not found", statusCode: 404 });
-        return { structuredContent: { synced_at: "2026-01-01T00:00:00Z" } };
+        return { structuredContent: { synced_at: "2026-01-01T00:00:00Z", items_count: 1 } };
       },
       close: async () => {},
     };

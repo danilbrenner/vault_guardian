@@ -217,7 +217,13 @@ test("entrypoint exposes important tools beside vault tools", async () => {
     connect: async () => ({
       tools: async () => ({ list_items: { description: "list" } }) as unknown as ToolSet,
       listItems: async () => [login({ id: "gh-id", name: "GitHub" })],
-      sync: async () => {},
+      sync: async () => ({ synced_at: "2026-11-29T08:00:00Z", items_count: 0 }),
+      status: async () => ({
+        last_sync: null,
+        cache_age_minutes: 0,
+        items_in_cache: 0,
+        bw_status: "unlocked",
+      }),
       close: async () => {},
     }),
     languageModel: () => ({}) as LanguageModel,

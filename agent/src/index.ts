@@ -1,14 +1,14 @@
 // Agent process entrypoint.
 // Reads the process environment, then long-polls Telegram for one allowed chat.
-// Every allowed message is one completed text generation.
-// Daily and weekly checks run in this process. Weekly sends /report through the agent.
+// Each allowed message goes to reply(). Weekly sends /report through that same function.
+// Daily and weekly checks run in this process.
 
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 
 import type { Bot } from "grammy";
 
-import { completeReply, type ReplyGenerate, type ReplyModel } from "./agent/reply.ts";
+import { reply as replyTo, type ReplyGenerate, type ReplyModel } from "./agent/reply.ts";
 import { allowedChatId, importantPath, mcpEndpoint, openaiApiKey, openaiModel, telegramToken } from "./env.ts";
 import { importantTools } from "./important/tools.ts";
 import { findingsStatePath, loadFindings, scheduleFromEnv, watchVault } from "./schedule/schedule.ts";
@@ -46,7 +46,8 @@ export async function main(
       ...await vault.tools(),
       ...importantTools(file, vault),
     };
-    const reply = (text: string) => completeReply(text, {
+    const reply = (text: string) => replyTo(text, {
+      vault,
       apiKey,
       model,
       tools,
@@ -59,7 +60,9 @@ export async function main(
       chatId,
       daily: schedule.daily,
       weekly: schedule.weekly,
-      refresh: () => vault.sync(),
+      refresh: async () => {
+        await vault.sync();
+      },
       findings: () => loadFindings(file, vault),
       stateFile: findingsStatePath(file),
       reply,

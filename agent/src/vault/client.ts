@@ -6,12 +6,14 @@ import type { ToolSet } from "ai";
 import { createMCPClient, MCPClientError } from "@ai-sdk/mcp";
 
 import { recordMCPCommunicationFailure, traceparent, type MCPFailureFields } from "../telemetry.ts";
-import { loginsFromList, readToolJson, type Login, type ToolResult } from "./items.ts";
+import { statusFromTool, syncFromTool, type CacheStatus, type SyncResult } from "./cache.ts";
+import { loginsFromList, type Login, type ToolResult } from "./items.ts";
 
 export type VaultSession = {
   tools: () => Promise<ToolSet>;
   listItems: () => Promise<Login[]>;
-  sync: () => Promise<void>;
+  sync: () => Promise<SyncResult>;
+  status: () => Promise<CacheStatus>;
   close: () => Promise<void>;
 };
 
@@ -114,9 +116,12 @@ export function sessionFromCaller(caller: ToolCaller): VaultSession {
     listItems: async () => loginsFromList(
       await caller.callTool({ name: "list_items", arguments: {} }) as ToolResult,
     ),
-    sync: async () => {
-      readToolJson(await caller.callTool({ name: "force_sync", arguments: {} }) as ToolResult);
-    },
+    sync: async () => syncFromTool(
+      await caller.callTool({ name: "force_sync", arguments: {} }) as ToolResult,
+    ),
+    status: async () => statusFromTool(
+      await caller.callTool({ name: "cache_status", arguments: {} }) as ToolResult,
+    ),
     close: () => caller.close(),
   };
 }
