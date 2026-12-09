@@ -5,10 +5,10 @@ import type { LanguageModel, ToolSet } from "ai";
 import type { Bot } from "grammy";
 import type { BotFullInfo, Update } from "grammy/types";
 
-import { HELP_TEXT } from "./agent/direct.ts";
 import type { ReplyRequest } from "./agent/reply.ts";
 import { DAILY_PROMPT } from "./schedule/schedule.ts";
 import { ConfigError } from "./env.ts";
+import { HELP_TEXT } from "./agent/reply.ts";
 import { main } from "./index.ts";
 import type { DropLog } from "./telegram/allowlist.ts";
 import { createBot } from "./telegram/telegram.ts";
@@ -305,10 +305,21 @@ test("entrypoint answers direct commands without a model call", async () => {
       ].join("\n"));
       assert.equal(sentText(report.calls), "from-model");
       assert.equal(sentText(daily.calls), "from-model");
+      for (const text of ["/SYNC", "/sync now", "/start@bot", " /help"]) {
+        const missed = await deliver(bot, textUpdate(text, 42));
+        assert.equal(sentText(missed.calls), "from-model", text);
+      }
     },
   });
   assert.deepEqual(vaultCalls, ["status", "sync"]);
-  assert.deepEqual(requests.map((request) => request.prompt), ["/report", DAILY_PROMPT]);
+  assert.deepEqual(requests.map((request) => request.prompt), [
+    "/report",
+    DAILY_PROMPT,
+    "/SYNC",
+    "/sync now",
+    "/start@bot",
+    " /help",
+  ]);
 });
 
 test("a failed vault connection does not start polling and a failed start still closes", async () => {

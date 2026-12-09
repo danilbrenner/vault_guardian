@@ -1,4 +1,5 @@
-// One completed text generation per allowed message.
+// One reply per allowed message.
+// /help, /start, /sync, and /status are answered here. Anything else is one completed generation.
 // The Vercel AI SDK and the OpenAI provider are the only model client.
 // Do not call the OpenAI HTTP API, do not stream, and do not add another provider.
 
@@ -7,6 +8,7 @@ import { createOpenAI } from "@ai-sdk/openai";
 
 import { systemPrompt } from "./prompt.ts";
 import { withAgentSpan } from "../telemetry.ts";
+import type { CacheStatus, SyncResult } from "../vault/cache.ts";
 
 const INSTRUCTIONS = systemPrompt();
 
@@ -27,6 +29,63 @@ export type ReplyRequest = {
 };
 
 export type ReplyGenerate = (input: ReplyRequest) => Promise<{ text: string }>;
+
+export const HELP_TEXT = [
+  "Vault Guardian watches the accounts you marked as important and tells you which passwords need attention. It never sees or asks for a password.",
+  "",
+  "/report — report on important items",
+  "/sync — refresh the vault cache",
+  "/status — show cache status",
+  "/important — mark items as important",
+  "/forget — remove items from important",
+  "/start — show this message",
+  "/help — show this message",
+  "",
+  "You can also ask in plain text.",
+].join("\n");
+
+type ReplyVault = {
+  sync: () => Promise<SyncResult>;
+  status: () => Promise<CacheStatus>;
+};
+
+export async function reply(
+  text: string,
+  options: {
+    vault: ReplyVault;
+    apiKey: string;
+    model: string;
+    generate?: ReplyGenerate;
+    languageModel?: ReplyModel;
+    tools?: ToolSet;
+  },
+): Promise<string> {
+  switch (text) {
+    case "/help":
+    case "/start":
+      return HELP_TEXT;
+    case "/sync": {
+      const synced = await options.vault.sync();
+      return [
+        "Cache refreshed.",
+        `Items: ${synced.items_count}`,
+        `Synced at: ${synced.synced_at}`,
+      ].join("\n");
+    }
+    case "/status": {
+      const status = await options.vault.status();
+      return [
+        "Cache status",
+        `Last sync: ${status.last_sync ?? "never"}`,
+        `Age: ${status.cache_age_minutes} minutes`,
+        `Items: ${status.items_in_cache}`,
+        `Bitwarden: ${status.bw_status}`,
+      ].join("\n");
+    }
+    default:
+      return completeReply(text, options);
+  }
+}
 
 export function openAILanguageModel(apiKey: string, modelId: string): LanguageModel {
   return createOpenAI({ apiKey })(modelId);
