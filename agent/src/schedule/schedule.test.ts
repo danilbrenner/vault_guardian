@@ -212,7 +212,13 @@ test("entrypoint schedules before polling and stops after", async () => {
     connect: async () => ({
       tools: async () => ({}),
       listItems: async () => [],
-      sync: async () => {},
+      sync: async () => ({ synced_at: "2026-11-29T08:00:00Z", items_count: 0 }),
+      status: async () => ({
+        last_sync: null,
+        cache_age_minutes: 0,
+        items_in_cache: 0,
+        bw_status: "unlocked",
+      }),
       close: async () => { order.push("close"); },
     }),
     schedule: () => {

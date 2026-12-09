@@ -1,6 +1,7 @@
 // Agent process entrypoint.
 // Reads the process environment, then long-polls Telegram for one allowed chat.
-// Every allowed message is one completed text generation.
+// /help, /start, /sync, and /status are answered without a model call.
+// Other allowed messages are one completed text generation.
 // Daily and weekly checks run in this process. Weekly sends /report through the agent.
 
 import path from "node:path";
@@ -8,6 +9,7 @@ import { pathToFileURL } from "node:url";
 
 import type { Bot } from "grammy";
 
+import { answerDirect } from "./agent/direct.ts";
 import { completeReply, type ReplyGenerate, type ReplyModel } from "./agent/reply.ts";
 import { allowedChatId, importantPath, mcpEndpoint, openaiApiKey, openaiModel, telegramToken } from "./env.ts";
 import { importantTools } from "./important/tools.ts";
@@ -46,20 +48,29 @@ export async function main(
       ...await vault.tools(),
       ...importantTools(file, vault),
     };
-    const reply = (text: string) => completeReply(text, {
-      apiKey,
-      model,
-      tools,
-      generate: deps.generate,
-      languageModel: deps.languageModel,
-    });
+    const reply = async (text: string) => {
+      const direct = await answerDirect(text, {
+        sync: () => vault.sync(),
+        status: () => vault.status(),
+      });
+      if (direct !== undefined) return direct;
+      return completeReply(text, {
+        apiKey,
+        model,
+        tools,
+        generate: deps.generate,
+        languageModel: deps.languageModel,
+      });
+    };
     const bot = createBot(token, { allowedChatId: chatId, reply });
     const scheduled = deps.schedule ?? ((started: Bot) => watchVault({
       bot: started,
       chatId,
       daily: schedule.daily,
       weekly: schedule.weekly,
-      refresh: () => vault.sync(),
+      refresh: async () => {
+        await vault.sync();
+      },
       findings: () => loadFindings(file, vault),
       stateFile: findingsStatePath(file),
       reply,

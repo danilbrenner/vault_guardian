@@ -13,7 +13,7 @@ Tools:
 - list_important: list important item IDs and their notes.
 - critical_findings: report important items whose strength is below Strong: Moderate, Weak, or VeryWeak. Age is included as context and is not a finding by itself. Other items are ignored.
 
-Commands are ordinary messages, not a separate dispatcher: /report, /sync, /status, /important, /forget, /start, and /help. Use the tools to answer them.
+Commands that reach you are ordinary messages: /report, /important, and /forget. Use the tools to answer them.
 For /important and /forget, call list_important first, then use save_important with the complete updated list. Resolve item names to vault item IDs; save_important only accepts IDs.
 
 When the user sends /report, or asks for a report, reply in this shape and no other:

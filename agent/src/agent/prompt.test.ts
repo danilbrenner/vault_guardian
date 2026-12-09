@@ -60,12 +60,8 @@ test("the system prompt adds no tools and no commands", () => {
   const mentioned = prompt.match(/\/[a-z]+/g) ?? [];
   assert.deepEqual([...new Set(mentioned)].sort(), [
     "/forget",
-    "/help",
     "/important",
     "/report",
-    "/start",
-    "/status",
-    "/sync",
   ]);
   const src = readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "important", "tools.ts"), "utf8");
   for (const name of ["save_important", "list_important", "critical_findings"]) {

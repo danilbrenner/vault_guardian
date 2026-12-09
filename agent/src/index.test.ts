@@ -5,11 +5,14 @@ import type { LanguageModel, ToolSet } from "ai";
 import type { Bot } from "grammy";
 import type { BotFullInfo, Update } from "grammy/types";
 
+import { HELP_TEXT } from "./agent/direct.ts";
 import type { ReplyRequest } from "./agent/reply.ts";
+import { DAILY_PROMPT } from "./schedule/schedule.ts";
 import { ConfigError } from "./env.ts";
 import { main } from "./index.ts";
 import type { DropLog } from "./telegram/allowlist.ts";
 import { createBot } from "./telegram/telegram.ts";
+import type { VaultSession } from "./vault/client.ts";
 
 const readyEnv = {
   TELEGRAM_BOT_TOKEN: "123:abc",
@@ -70,7 +73,13 @@ test("entrypoint uses the token from the environment and starts polling", async 
       connect: async () => ({
         tools: async () => ({}),
         listItems: async () => [],
-        sync: async () => {},
+        sync: async () => ({ synced_at: "2026-11-29T08:00:00Z", items_count: 0 }),
+        status: async () => ({
+          last_sync: null,
+          cache_age_minutes: 0,
+          items_in_cache: 0,
+          bw_status: "unlocked",
+        }),
         close: async () => {},
       }),
     },
@@ -86,7 +95,13 @@ test("entrypoint passes its shutdown signal to the polling lifecycle", async () 
     connect: async () => ({
       tools: async () => ({}),
       listItems: async () => [],
-      sync: async () => {},
+      sync: async () => ({ synced_at: "2026-11-29T08:00:00Z", items_count: 0 }),
+      status: async () => ({
+        last_sync: null,
+        cache_age_minutes: 0,
+        items_in_cache: 0,
+        bw_status: "unlocked",
+      }),
       close: async () => {},
     }),
     start: async (_bot, signal) => {
@@ -127,7 +142,13 @@ test("entrypoint uses ALLOWED_CHAT_ID and drops other chats", async () => {
       connect: async () => ({
         tools: async () => ({}),
         listItems: async () => [],
-        sync: async () => {},
+        sync: async () => ({ synced_at: "2026-11-29T08:00:00Z", items_count: 0 }),
+        status: async () => ({
+          last_sync: null,
+          cache_age_minutes: 0,
+          items_in_cache: 0,
+          bw_status: "unlocked",
+        }),
         close: async () => {},
       }),
     },
@@ -205,7 +226,13 @@ test("entrypoint exposes vault tools and does not add a command handler", async 
       return {
         tools: async () => tools,
         listItems: async () => [],
-        sync: async () => {},
+        sync: async () => ({ synced_at: "2026-11-29T08:00:00Z", items_count: 0 }),
+        status: async () => ({
+          last_sync: null,
+          cache_age_minutes: 0,
+          items_in_cache: 0,
+          bw_status: "unlocked",
+        }),
         close: async () => {
           closed = true;
         },
@@ -217,15 +244,71 @@ test("entrypoint exposes vault tools and does not add a command handler", async 
     },
     languageModel: () => ({}) as LanguageModel,
     start: async (bot) => {
-      const { calls } = await deliver(bot, commandUpdate("/status", 42));
+      const { calls } = await deliver(bot, commandUpdate("/report", 42));
       assert.deepEqual(calls, answered(42, "locked"));
     },
   });
   assert.equal(endpoint, "http://mcp:8080/mcp");
   assert.equal(requests.length, 1);
-  assert.equal(requests[0]?.prompt, "/status");
+  assert.equal(requests[0]?.prompt, "/report");
   assert.equal(requests[0]?.tools?.cache_status, tools.cache_status);
   assert.equal(closed, true);
+});
+
+test("entrypoint answers direct commands without a model call", async () => {
+  const requests: ReplyRequest[] = [];
+  const vaultCalls: string[] = [];
+  await main(readyEnv, {
+    connect: async () => ({
+      tools: async () => ({}),
+      listItems: async () => [],
+      sync: async () => {
+        vaultCalls.push("sync");
+        return { synced_at: "2026-11-29T08:00:00Z", items_count: 247 };
+      },
+      status: async () => {
+        vaultCalls.push("status");
+        return {
+          last_sync: null,
+          cache_age_minutes: 12,
+          items_in_cache: 4,
+          bw_status: "unlocked",
+        };
+      },
+      close: async () => {},
+    }),
+    generate: async (input) => {
+      requests.push(input);
+      return { text: "from-model" };
+    },
+    languageModel: () => ({}) as LanguageModel,
+    start: async (bot) => {
+      const help = await deliver(bot, commandUpdate("/help", 42));
+      const started = await deliver(bot, commandUpdate("/start", 42));
+      const status = await deliver(bot, commandUpdate("/status", 42));
+      const sync = await deliver(bot, commandUpdate("/sync", 42));
+      const report = await deliver(bot, textUpdate("/report", 42));
+      const daily = await deliver(bot, textUpdate(DAILY_PROMPT, 42));
+      assert.equal(sentText(help.calls), HELP_TEXT);
+      assert.equal(sentText(started.calls), HELP_TEXT);
+      assert.equal(sentText(status.calls), [
+        "Cache status",
+        "Last sync: never",
+        "Age: 12 minutes",
+        "Items: 4",
+        "Bitwarden: unlocked",
+      ].join("\n"));
+      assert.equal(sentText(sync.calls), [
+        "Cache refreshed.",
+        "Items: 247",
+        "Synced at: 2026-11-29T08:00:00Z",
+      ].join("\n"));
+      assert.equal(sentText(report.calls), "from-model");
+      assert.equal(sentText(daily.calls), "from-model");
+    },
+  });
+  assert.deepEqual(vaultCalls, ["status", "sync"]);
+  assert.deepEqual(requests.map((request) => request.prompt), ["/report", DAILY_PROMPT]);
 });
 
 test("a failed vault connection does not start polling and a failed start still closes", async () => {
@@ -251,7 +334,13 @@ test("a failed vault connection does not start polling and a failed start still 
           throw new Error("tools failed");
         },
         listItems: async () => [],
-        sync: async () => {},
+        sync: async () => ({ synced_at: "2026-11-29T08:00:00Z", items_count: 0 }),
+        status: async () => ({
+          last_sync: null,
+          cache_age_minutes: 0,
+          items_in_cache: 0,
+          bw_status: "unlocked",
+        }),
         close: async () => {
           closed = true;
         },
@@ -265,11 +354,17 @@ test("a failed vault connection does not start polling and a failed start still 
   assert.equal(closed, true);
 });
 
-function fakeSession() {
+function fakeSession(): VaultSession {
   return {
     tools: async () => ({ list_items: { description: "list" } }) as unknown as ToolSet,
     listItems: async () => [],
-    sync: async () => {},
+    sync: async () => ({ synced_at: "2026-11-29T08:00:00Z", items_count: 0 }),
+    status: async () => ({
+      last_sync: null,
+      cache_age_minutes: 0,
+      items_in_cache: 0,
+      bw_status: "unlocked",
+    }),
     close: async () => {},
   };
 }
@@ -293,6 +388,10 @@ function recordedText(payload: object): string | undefined {
     return first.emoji;
   }
   return undefined;
+}
+
+function sentText(calls: Call[]): string | undefined {
+  return calls.find((call) => call.method === "sendRichMessage")?.text;
 }
 
 function answered(chatId: number, text: string): Call[] {
