@@ -8,7 +8,10 @@ import { pathToFileURL } from "node:url";
 
 import type { Bot } from "grammy";
 
-import { reply as replyTo, type ReplyGenerate, type ReplyModel } from "./agent/reply.ts";
+import { reply as replyTo, type ChatMessage, type ReplyGenerate, type ReplyModel } from "./agent/reply.ts";
+import { createQueue } from "./conversation/queue.ts";
+import { chainsDbPath, openConversation, type ConversationStore } from "./conversation/store.ts";
+import { conversationHooks, recordReport } from "./conversation/turn.ts";
 import { allowedChatId, importantPath, mcpEndpoint, openaiApiKey, openaiModel, telegramToken } from "./env.ts";
 import { importantTools } from "./important/tools.ts";
 import { findingsStatePath, loadFindings, scheduleFromEnv, watchVault } from "./schedule/schedule.ts";
@@ -41,20 +44,29 @@ export async function main(
   const connect = deps.connect ?? connectVault;
   const vault = await connect(endpoint);
   let stopSchedule = () => {};
+  let chains: ConversationStore | undefined;
   try {
+    chains = openConversation(chainsDbPath(file));
+    const enqueue = createQueue();
     const tools = {
       ...await vault.tools(),
       ...importantTools(file, vault),
     };
-    const reply = (text: string) => replyTo(text, {
+    const reply = (text: string, prior?: ChatMessage[]) => replyTo(text, {
       vault,
       apiKey,
       model,
       tools,
+      prior,
       generate: deps.generate,
       languageModel: deps.languageModel,
     });
-    const bot = createBot(token, { allowedChatId: chatId, reply });
+    const bot = createBot(token, {
+      allowedChatId: chatId,
+      reply,
+      enqueue,
+      conversation: conversationHooks(chains),
+    });
     const scheduled = deps.schedule ?? ((started: Bot) => watchVault({
       bot: started,
       chatId,
@@ -66,11 +78,17 @@ export async function main(
       findings: () => loadFindings(file, vault),
       stateFile: findingsStatePath(file),
       reply,
+      enqueue,
+      rememberSent: (messageId, text) => {
+        if (!chains) return;
+        recordReport(chains, messageId, text);
+      },
     }));
     stopSchedule = scheduled(bot).stop;
     await start(bot, deps.shutdownSignal);
   } finally {
     stopSchedule();
+    chains?.close();
     await vault.close();
   }
 }

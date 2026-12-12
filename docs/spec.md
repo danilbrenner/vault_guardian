@@ -216,6 +216,8 @@ string,optional string
 - Password strength below Strong is a finding; there is no per-item override.
 - The agent always reports problems for important items (no “already told you” suppression).
 - User can remove an item from the important list.
+- Reply context follows the Telegram reply path, not the calendar day. A bare message has no prior context. A reply sees the whole path. Replying to an earlier message forks; the other branch is not included. The path is the visible transcript only: no tool results and no item ids. A login is named by vault name and masked username, and a later turn looks that name up again.
+- The path is stored in `vault-guardian.db` in the directory of `IMPORTANT_PATH`. One row is one message. The chain is the walk of `reply_to_id`. A user row is stored before the model call. An assistant row is stored only after Telegram accepts the send. A sent daily or weekly report is an assistant row with no parent; the prompt that produced it is not stored. A silent daily check stores nothing. This chat runs one generation at a time, including scheduled reports.
 
 ### 4.3 Telegram Commands
 
@@ -281,7 +283,7 @@ Breach checks against the HIBP range API are not part of v1.
 - `list_items` gains a `pwned` filter (`pwned_count > 0`).
 - A pwned important item is `change immediately`. Weak remains `change`.
 
-Conversation context follows a reply chain, and the model sees the whole path. Chains persist with no expiry. A sliding window, summarization, and dropping old chains by age are later optimizations, not part of that version.
+A sliding window, summarization, and dropping old reply chains by age are later optimizations. Important items and findings move into `vault-guardian.db` later; this version keeps the CSV and the findings sidecar.
 
 ## 6. Out of Scope for v1
 

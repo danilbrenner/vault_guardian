@@ -220,7 +220,7 @@ test("entrypoint exposes vault tools and does not add a command handler", async 
   const requests: ReplyRequest[] = [];
   let endpoint = "";
   let closed = false;
-  await main(readyEnv, {
+  await main(chatEnv(), {
     connect: async (url) => {
       endpoint = url;
       return {
@@ -250,7 +250,7 @@ test("entrypoint exposes vault tools and does not add a command handler", async 
   });
   assert.equal(endpoint, "http://mcp:8080/mcp");
   assert.equal(requests.length, 1);
-  assert.equal(requests[0]?.prompt, "/report");
+  assert.deepEqual(requests[0]?.messages, [{ role: "user", content: "/report" }]);
   assert.equal(requests[0]?.tools?.cache_status, tools.cache_status);
   assert.equal(closed, true);
 });
@@ -258,7 +258,7 @@ test("entrypoint exposes vault tools and does not add a command handler", async 
 test("entrypoint answers direct commands without a model call", async () => {
   const requests: ReplyRequest[] = [];
   const vaultCalls: string[] = [];
-  await main(readyEnv, {
+  await main(chatEnv(), {
     connect: async () => ({
       tools: async () => ({}),
       listItems: async () => [],
@@ -287,8 +287,8 @@ test("entrypoint answers direct commands without a model call", async () => {
       const started = await deliver(bot, commandUpdate("/start", 42));
       const status = await deliver(bot, commandUpdate("/status", 42));
       const sync = await deliver(bot, commandUpdate("/sync", 42));
-      const report = await deliver(bot, textUpdate("/report", 42));
-      const daily = await deliver(bot, textUpdate(DAILY_PROMPT, 42));
+      const report = await deliver(bot, textUpdate("/report", 42, 11));
+      const daily = await deliver(bot, textUpdate(DAILY_PROMPT, 42, 12));
       assert.equal(sentText(help.calls), HELP_TEXT);
       assert.equal(sentText(started.calls), HELP_TEXT);
       assert.equal(sentText(status.calls), [
@@ -305,14 +305,14 @@ test("entrypoint answers direct commands without a model call", async () => {
       ].join("\n"));
       assert.equal(sentText(report.calls), "from-model");
       assert.equal(sentText(daily.calls), "from-model");
-      for (const text of ["/SYNC", "/sync now", "/start@bot", " /help"]) {
-        const missed = await deliver(bot, textUpdate(text, 42));
+      for (const [index, text] of ["/SYNC", "/sync now", "/start@bot", " /help"].entries()) {
+        const missed = await deliver(bot, textUpdate(text, 42, 13 + index));
         assert.equal(sentText(missed.calls), "from-model", text);
       }
     },
   });
   assert.deepEqual(vaultCalls, ["status", "sync"]);
-  assert.deepEqual(requests.map((request) => request.prompt), [
+  assert.deepEqual(requests.map((request) => request.messages.at(-1)?.content), [
     "/report",
     DAILY_PROMPT,
     "/SYNC",
@@ -426,7 +426,7 @@ async function deliver(
     return {
       ok: true,
       result: {
-        message_id: 2,
+        message_id: sentId++,
         date: 1,
         chat: { id: chatId ?? 0, type: "private" as const, first_name: "Danil" },
         text: text ?? "",
@@ -477,11 +477,22 @@ async function capture(
   }
 }
 
-function textUpdate(text: string, chatId: number): Update {
+let sentId = 1_000;
+let chatEnvSeq = 0;
+
+function chatEnv() {
+  chatEnvSeq += 1;
+  return {
+    ...readyEnv,
+    IMPORTANT_PATH: `/tmp/vault-guardian-index-${process.pid}-${chatEnvSeq}/important.csv`,
+  };
+}
+
+function textUpdate(text: string, chatId: number, messageId = 10): Update {
   return {
     update_id: 1,
     message: {
-      message_id: 10,
+      message_id: messageId,
       date: 1_700_000_000,
       chat: { id: chatId, type: "private", first_name: "Danil" },
       from: { id: chatId, is_bot: false, first_name: "Danil" },
@@ -490,11 +501,11 @@ function textUpdate(text: string, chatId: number): Update {
   };
 }
 
-function commandUpdate(text: string, chatId: number): Update {
+function commandUpdate(text: string, chatId: number, messageId = 10): Update {
   return {
     update_id: 1,
     message: {
-      message_id: 10,
+      message_id: messageId,
       date: 1_700_000_000,
       chat: { id: chatId, type: "private", first_name: "Danil" },
       from: { id: chatId, is_bot: false, first_name: "Danil" },

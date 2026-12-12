@@ -8,6 +8,7 @@ import cron, { type ScheduledTask } from "node-cron";
 import { ConfigError, dailyCron, weeklyCron } from "../env.ts";
 import { criticalFindings, findingFingerprint, type Finding } from "../important/findings.ts";
 import { listImportant } from "../important/store.ts";
+import type { Enqueue } from "../conversation/queue.ts";
 import { sendFormatted, type FormattedApi } from "../telegram/telegram.ts";
 import type { Login } from "../vault/items.ts";
 
@@ -92,13 +93,21 @@ export function watchVault(options: {
   stateFile: string;
   reply: (text: string) => Promise<string>;
   schedule?: CronScheduler;
+  enqueue?: Enqueue;
+  rememberSent?: (messageId: number, text: string) => void;
 }): { stop: () => void } {
-  const send = (text: string) => sendFormatted(options.bot.api, options.chatId, text);
+  const gate = options.enqueue ?? ((run) => run());
+  const send = async (text: string): Promise<void> => {
+    const sentId = await sendFormatted(options.bot.api, options.chatId, text);
+    if (!options.rememberSent) return;
+    if (sentId === undefined) throw new Error("telegram send did not return a message id");
+    options.rememberSent(sentId, text);
+  };
   return startScheduler({
     schedule: options.schedule,
     daily: options.daily,
     weekly: options.weekly,
-    runDaily: async () => {
+    runDaily: () => gate(async () => {
       await options.refresh();
       await runDaily({
         findings: options.findings,
@@ -107,11 +116,11 @@ export function watchVault(options: {
         reply: options.reply,
         send,
       });
-    },
-    runWeekly: async () => {
+    }),
+    runWeekly: () => gate(async () => {
       await options.refresh();
       await runWeekly({ reply: options.reply, send });
-    },
+    }),
   });
 }
 

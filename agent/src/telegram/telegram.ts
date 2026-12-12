@@ -2,12 +2,15 @@
 // Do not call the Telegram HTTP API from this process, and do not add another client.
 
 import { Bot, GrammyError, type Context } from "grammy";
-import type { BotCommand, MessageEntity, ReplyParameters } from "grammy/types";
+import type { BotCommand, Message, MessageEntity, ReplyParameters } from "grammy/types";
 
+import { isDirectCommand, type ChatMessage } from "../agent/reply.ts";
+import type { Enqueue } from "../conversation/queue.ts";
+import type { ConversationHooks, IncomingTurn } from "../conversation/turn.ts";
 import { allowOnly, type DropLog } from "./allowlist.ts";
 import { registerCommands } from "./commands.ts";
 
-export type Reply = (text: string) => Promise<string>;
+export type Reply = (text: string, prior?: ChatMessage[]) => Promise<string>;
 
 export type OutgoingOptions = {
   reply_parameters?: ReplyParameters;
@@ -41,7 +44,13 @@ const QUOTE_ENTITY_TYPES = new Set<MessageEntity["type"]>([
 
 export function createBot(
   token: string,
-  options: { allowedChatId: number; log?: DropLog; reply: Reply },
+  options: {
+    allowedChatId: number;
+    log?: DropLog;
+    reply: Reply;
+    enqueue?: Enqueue;
+    conversation?: ConversationHooks;
+  },
 ): Bot {
   const bot = new Bot(token);
   bot.catch(({ error }) => logTelegramError("update", error));
@@ -54,24 +63,9 @@ export function createBot(
   });
   bot.use(allowOnly(options.allowedChatId, options.log));
   bot.on("message:text", async (ctx) => {
-    await reactSafely(ctx, "👀");
-    const replyParameters: ReplyParameters = {
-      message_id: ctx.message.message_id,
-      ...boundedQuote(ctx.message.text, ctx.message.entities),
-    };
-    try {
-      const reply = await options.reply(ctx.message.text);
-      await sendFormatted(ctx.api, ctx.message.chat.id, reply, { reply_parameters: replyParameters });
-    } catch (err) {
-      logTelegramError("message", err);
-      try {
-        await sendFormatted(ctx.api, ctx.message.chat.id, FAILURE_REPLY, { reply_parameters: replyParameters });
-      } catch (replyErr) {
-        logTelegramError("failure reply", replyErr);
-      }
-      return;
-    }
-    await reactSafely(ctx, "👍");
+    const run = () => handleText(ctx, options);
+    if (options.enqueue) await options.enqueue(run);
+    else await run();
   });
   return bot;
 }
@@ -81,13 +75,87 @@ export async function sendFormatted(
   chatId: number,
   text: string,
   other?: OutgoingOptions,
-): Promise<void> {
+): Promise<number | undefined> {
   try {
-    await api.sendRichMessage(chatId, { markdown: text, skip_entity_detection: true }, other);
+    return sentMessageId(await api.sendRichMessage(chatId, { markdown: text, skip_entity_detection: true }, other));
   } catch (err) {
     if (!isFormattingRejection(err)) throw err;
-    await api.sendMessage(chatId, text, other);
+    return sentMessageId(await api.sendMessage(chatId, text, other));
   }
+}
+
+export function sentMessageId(sent: unknown): number | undefined {
+  if (typeof sent !== "object" || sent === null || !("message_id" in sent)) return undefined;
+  const id = sent.message_id;
+  if (typeof id !== "number" || !Number.isInteger(id) || id <= 0) return undefined;
+  return id;
+}
+
+async function handleText(
+  ctx: Context,
+  options: {
+    reply: Reply;
+    conversation?: ConversationHooks;
+  },
+): Promise<void> {
+  const message = ctx.message;
+  if (!message || !("text" in message) || typeof message.text !== "string") return;
+  await reactSafely(ctx, "👀");
+  const replyParameters: ReplyParameters = {
+    message_id: message.message_id,
+    ...boundedQuote(message.text, message.entities),
+  };
+  const direct = isDirectCommand(message.text);
+  try {
+    const prior = options.conversation && !direct
+      ? options.conversation.begin(incomingTurn(message, message.text))
+      : undefined;
+    const reply = await options.reply(message.text, prior);
+    const sentId = await sendFormatted(ctx.api, message.chat.id, reply, { reply_parameters: replyParameters });
+    if (options.conversation && !direct) {
+      try {
+        if (sentId === undefined) throw new Error("telegram send did not return a message id");
+        options.conversation.commit({
+          messageId: sentId,
+          text: reply,
+          replyToId: message.message_id,
+        });
+      } catch (err) {
+        logTelegramError("conversation", err);
+      }
+    }
+  } catch (err) {
+    logTelegramError("message", err);
+    try {
+      await sendFormatted(ctx.api, ctx.message.chat.id, FAILURE_REPLY, { reply_parameters: replyParameters });
+    } catch (replyErr) {
+      logTelegramError("failure reply", replyErr);
+    }
+    return;
+  }
+  await reactSafely(ctx, "👍");
+}
+
+function incomingTurn(message: Message, text: string): IncomingTurn {
+  const parent = message.reply_to_message;
+  const parentText = parent && "text" in parent && typeof parent.text === "string"
+    ? parent.text
+    : parent && "caption" in parent && typeof parent.caption === "string"
+      ? parent.caption
+      : "";
+  const fromBot = parent !== undefined && "from" in parent && parent.from?.is_bot === true;
+  return {
+    messageId: message.message_id,
+    text,
+    receivedAt: new Date(message.date * 1000).toISOString(),
+    replyTo: parent
+      ? {
+          messageId: parent.message_id,
+          text: parentText,
+          role: fromBot ? "assistant" : "user",
+        }
+      : null,
+  };
 }
 
 function isFormattingRejection(err: unknown): err is GrammyError {

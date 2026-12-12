@@ -1,0 +1,359 @@
+import assert from "node:assert/strict";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { test } from "node:test";
+
+import type { BotFullInfo, Update } from "grammy/types";
+
+import { DAILY_PROMPT, watchVault } from "../schedule/schedule.ts";
+import { createBot } from "../telegram/telegram.ts";
+import { createQueue } from "./queue.ts";
+import { chainsDbPath, openConversation, type ConversationStore } from "./store.ts";
+import { conversationHooks, priorMessages, recordReport } from "./turn.ts";
+
+const botInfo: BotFullInfo = {
+  id: 1,
+  is_bot: true,
+  first_name: "Vault Guardian",
+  username: "vault_guardian_bot",
+  can_join_groups: false,
+  can_read_all_group_messages: false,
+  supports_guest_queries: false,
+  supports_inline_queries: false,
+  needs_inline_query_location: false,
+  can_connect_to_business: false,
+  has_main_web_app: false,
+  has_topics_enabled: false,
+  allows_users_to_create_topics: false,
+  has_topic_sidebar: false,
+  can_manage_bots: false,
+  supports_join_request_queries: false,
+};
+
+test("the database sits next to the important-item CSV", () => {
+  assert.equal(
+    chainsDbPath("/var/lib/vault-guardian/important.csv"),
+    "/var/lib/vault-guardian/vault-guardian.db",
+  );
+});
+
+test("a parent walk loads only that chain and a fork does not include the other path", async () => {
+  const { store, cleanup } = await tempStore();
+  try {
+    store.insert(row(1, null, "user", "List gmail logins"));
+    store.insert(row(2, 1, "assistant", "Gmail (a***@gmail.com), Work (b***@gmail.com)"));
+    store.insert(row(3, 2, "user", "make second one important"));
+    store.insert(row(4, 3, "assistant", "I added Work (b***@gmail.com) to important"));
+    store.insert(row(6, 2, "user", "make the first one important"));
+
+    assert.deepEqual(store.chain(2).map((item) => item.messageId), [1, 2]);
+    assert.deepEqual(store.chain(6).map((item) => item.message), [
+      "List gmail logins",
+      "Gmail (a***@gmail.com), Work (b***@gmail.com)",
+      "make the first one important",
+    ]);
+    assert.equal(store.chain(6).some((item) => item.messageId === 3), false);
+    assert.equal(store.chain(6).some((item) => item.messageId === 4), false);
+    assert.deepEqual(store.chain(99), []);
+  } finally {
+    store.close();
+    await cleanup();
+  }
+});
+
+test("a missing parent stops the walk and that turn uses only the parent text Telegram included", async () => {
+  const { store, cleanup } = await tempStore();
+  try {
+    assert.deepEqual(priorMessages(store, {
+      messageId: 99,
+      text: "I couldn't complete that request. Please try again.",
+      role: "assistant",
+    }), [{
+      role: "assistant",
+      content: "I couldn't complete that request. Please try again.",
+    }]);
+    store.insert(row(8, 99, "user", "make this one important"));
+    assert.deepEqual(store.chain(8).map((item) => item.messageId), [8]);
+    assert.deepEqual(priorMessages(store, null), []);
+  } finally {
+    store.close();
+    await cleanup();
+  }
+});
+
+test("a failed send keeps the user row and does not store the reply or the failure sentence", async () => {
+  const { store, cleanup } = await tempStore();
+  try {
+    const bot = createBot("123:test", {
+      allowedChatId: 42,
+      reply: async () => "GitHub (d***l@gmail.com) is weak.",
+      conversation: conversationHooks(store),
+    });
+    bot.botInfo = botInfo;
+    bot.api.config.use(async (_prev, method) => {
+      if (method === "sendRichMessage" || method === "sendMessage") {
+        throw new Error("telegram unavailable");
+      }
+      return { ok: true, result: true } as never;
+    });
+    await bot.handleUpdate(textUpdate("what is weak?", 12));
+    assert.deepEqual(store.list().map((item) => item.message), ["what is weak?"]);
+    assert.equal(store.list().some((item) => item.role === "assistant"), false);
+  } finally {
+    store.close();
+    await cleanup();
+  }
+});
+
+test("a rejected generation keeps the user row and does not store the failure sentence", async () => {
+  const { store, cleanup } = await tempStore();
+  try {
+    const bot = createBot("123:test", {
+      allowedChatId: 42,
+      reply: async () => {
+        throw new Error("provider rejected the path");
+      },
+      conversation: conversationHooks(store),
+    });
+    bot.botInfo = botInfo;
+    bot.api.config.use(async () => ({ ok: true, result: true }) as never);
+    await bot.handleUpdate(textUpdate("make this one important", 12));
+    assert.deepEqual(store.list().map((item) => item.message), ["make this one important"]);
+    assert.equal(store.list().some((item) => item.role === "assistant"), false);
+  } finally {
+    store.close();
+    await cleanup();
+  }
+});
+
+test("a reply passes the stored chain and not the other fork", async () => {
+  const { store, cleanup } = await tempStore();
+  try {
+    store.insert(row(1, null, "user", "List gmail logins"));
+    store.insert(row(2, 1, "assistant", "Gmail (a***@gmail.com), Work (b***@gmail.com)"));
+    store.insert(row(4, 2, "assistant", "I added Work (b***@gmail.com) to important"));
+    const seen: Array<{ text: string; prior: unknown }> = [];
+    const bot = createBot("123:test", {
+      allowedChatId: 42,
+      reply: async (text, prior) => {
+        seen.push({ text, prior });
+        return "I added Gmail (a***@gmail.com) to important";
+      },
+      conversation: conversationHooks(store, () => "2026-12-12T00:00:00.000Z"),
+    });
+    bot.botInfo = botInfo;
+    bot.api.config.use(async () => ({
+      ok: true,
+      result: {
+        message_id: 7,
+        date: 1,
+        chat: { id: 42, type: "private", first_name: "Danil" },
+      },
+    }) as never);
+    await bot.handleUpdate(replyUpdate(6, 2, "make the first one important"));
+    assert.deepEqual(seen, [{
+      text: "make the first one important",
+      prior: [
+        { role: "user", content: "List gmail logins" },
+        { role: "assistant", content: "Gmail (a***@gmail.com), Work (b***@gmail.com)" },
+      ],
+    }]);
+    const saved = store.chain(7);
+    assert.equal(saved.at(-1)?.role, "assistant");
+    assert.equal(saved.at(-1)?.replyToId, 6);
+    assert.equal(saved.some((item) => item.messageId === 4), false);
+  } finally {
+    store.close();
+    await cleanup();
+  }
+});
+
+test("a direct command is not stored", async () => {
+  const { store, cleanup } = await tempStore();
+  try {
+    const bot = createBot("123:test", {
+      allowedChatId: 42,
+      reply: async () => "help text",
+      conversation: conversationHooks(store),
+    });
+    bot.botInfo = botInfo;
+    bot.api.config.use(async () => ({
+      ok: true,
+      result: { message_id: 3, date: 1, chat: { id: 42, type: "private", first_name: "Danil" } },
+    }) as never);
+    await bot.handleUpdate(textUpdate("/help", 5));
+    assert.deepEqual(store.list(), []);
+  } finally {
+    store.close();
+    await cleanup();
+  }
+});
+
+test("a sent report is stored without its prompt or a parent", async () => {
+  const { store, cleanup } = await tempStore();
+  const prompts: string[] = [];
+  let weeklyRun: (() => Promise<void>) | undefined;
+  try {
+    const handle = watchVault({
+      bot: {
+        api: {
+          sendRichMessage: async () => ({ message_id: 20 }),
+          sendMessage: async () => {
+            throw new Error("plain send");
+          },
+        },
+      },
+      chatId: 42,
+      daily: "0 8 * * *",
+      weekly: "0 8 * * 1",
+      refresh: async () => {},
+      findings: async () => [],
+      stateFile: path.join(tmpdir(), "unused.findings"),
+      reply: async (text) => {
+        prompts.push(text);
+        return "1. GitHub (d***l@gmail.com) is weak.";
+      },
+      rememberSent: (messageId, text) => {
+        recordReport(store, messageId, text, "2026-12-12T08:00:00.000Z");
+      },
+      schedule: (expression, run) => {
+        if (expression === "0 8 * * 1") weeklyRun = run;
+        return { stop: () => {} };
+      },
+    });
+    await weeklyRun?.();
+    handle.stop();
+    assert.deepEqual(prompts, ["/report"]);
+    assert.deepEqual(store.list(), [{
+      messageId: 20,
+      replyToId: null,
+      role: "assistant",
+      message: "1. GitHub (d***l@gmail.com) is weak.",
+      receivedAt: "2026-12-12T08:00:00.000Z",
+    }]);
+    assert.equal(JSON.stringify(store.list()).includes(DAILY_PROMPT), false);
+    assert.equal(JSON.stringify(store.list()).includes("/report"), false);
+  } finally {
+    store.close();
+    await cleanup();
+  }
+});
+
+test("the next turn waits, including a scheduled report", async () => {
+  const enqueue = createQueue();
+  let release: (() => void) | undefined;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  let weeklyStarted = false;
+  let userStarted = false;
+  let weeklyRun: (() => Promise<void>) | undefined;
+  const handle = watchVault({
+    bot: {
+      api: {
+        sendRichMessage: async () => ({ message_id: 30 }),
+        sendMessage: async () => {},
+      },
+    },
+    chatId: 42,
+    daily: "0 8 * * *",
+    weekly: "0 8 * * 1",
+    refresh: async () => {},
+    findings: async () => [],
+    stateFile: path.join(tmpdir(), "unused-queue.findings"),
+    reply: async () => {
+      weeklyStarted = true;
+      await gate;
+      return "report";
+    },
+    enqueue,
+    schedule: (expression, run) => {
+      if (expression === "0 8 * * 1") weeklyRun = run;
+      return { stop: () => {} };
+    },
+  });
+  const weekly = weeklyRun?.();
+  await waitFor(() => weeklyStarted);
+  const user = enqueue(async () => {
+    userStarted = true;
+  });
+  await delay(20);
+  assert.equal(userStarted, false);
+  release?.();
+  await weekly;
+  await user;
+  handle.stop();
+  assert.equal(userStarted, true);
+});
+
+function row(
+  messageId: number,
+  replyToId: number | null,
+  role: "user" | "assistant",
+  message: string,
+) {
+  return {
+    messageId,
+    replyToId,
+    role,
+    message,
+    receivedAt: "2026-12-12T00:00:00.000Z",
+  };
+}
+
+function textUpdate(text: string, messageId: number): Update {
+  return {
+    update_id: 1,
+    message: {
+      message_id: messageId,
+      date: 1_700_000_000,
+      chat: { id: 42, type: "private", first_name: "Danil" },
+      from: { id: 42, is_bot: false, first_name: "Danil" },
+      text,
+    },
+  };
+}
+
+function replyUpdate(messageId: number, replyToId: number, text: string): Update {
+  return {
+    update_id: 2,
+    message: {
+      message_id: messageId,
+      date: 1_700_000_000,
+      chat: { id: 42, type: "private", first_name: "Danil" },
+      from: { id: 42, is_bot: false, first_name: "Danil" },
+      text,
+      reply_to_message: {
+        message_id: replyToId,
+        date: 1_700_000_000,
+        chat: { id: 42, type: "private", first_name: "Vault Guardian" },
+        from: { id: 1, is_bot: true, first_name: "Vault Guardian" },
+        text: "stored parent",
+      },
+    },
+  } as Update;
+}
+
+async function tempStore(): Promise<{ store: ConversationStore; cleanup: () => Promise<void> }> {
+  const dir = await mkdtemp(path.join(tmpdir(), "vault-guardian-chains-"));
+  const store = openConversation(path.join(dir, "vault-guardian.db"));
+  return {
+    store,
+    cleanup: () => rm(dir, { recursive: true, force: true }),
+  };
+}
+
+function delay(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    setTimeout(resolve, ms);
+  });
+}
+
+async function waitFor(ready: () => boolean): Promise<void> {
+  const started = Date.now();
+  while (!ready()) {
+    if (Date.now() - started > 1_000) throw new Error("timed out");
+    await delay(5);
+  }
+}

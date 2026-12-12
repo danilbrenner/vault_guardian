@@ -26,6 +26,9 @@ test("the system prompt describes the tools, the report, and never requests a pa
   ).trim();
   assert.equal(prompt, file);
   assert.match(prompt, /Never ask for, accept, or repeat a password/);
+  assert.match(prompt, /If the needed context is not in the chain, say you do not know what the user refers to and do not guess/);
+  assert.match(prompt, /include the vault name and masked username, not the id/);
+  assert.match(prompt, /Follow the latest user message/);
   assert.match(prompt, /no password field to request/);
   for (const name of TOOLS) assert.match(prompt, new RegExp(`\\b${name}\\b`));
   assert.match(prompt, /🔐 Vault Guardian — Report/);

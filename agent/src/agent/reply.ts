@@ -16,9 +16,14 @@ export type ReplyModel = (apiKey: string, modelId: string) => LanguageModel;
 
 export const MAX_TOOL_STEPS = 8;
 
+export type ChatMessage = {
+  role: "user" | "assistant";
+  content: string;
+};
+
 export type ReplyRequest = {
   model: LanguageModel;
-  prompt: string;
+  messages: ChatMessage[];
   instructions: string;
   tools?: ToolSet;
   stopWhen?: StopCondition<ToolSet> | Array<StopCondition<ToolSet>>;
@@ -49,6 +54,10 @@ type ReplyVault = {
   status: () => Promise<CacheStatus>;
 };
 
+export function isDirectCommand(text: string): boolean {
+  return text === "/help" || text === "/start" || text === "/sync" || text === "/status";
+}
+
 export async function reply(
   text: string,
   options: {
@@ -58,6 +67,7 @@ export async function reply(
     generate?: ReplyGenerate;
     languageModel?: ReplyModel;
     tools?: ToolSet;
+    prior?: ChatMessage[];
   },
 ): Promise<string> {
   switch (text) {
@@ -99,13 +109,14 @@ export async function completeReply(
     generate?: ReplyGenerate;
     languageModel?: ReplyModel;
     tools?: ToolSet;
+    prior?: ChatMessage[];
   },
 ): Promise<string> {
   return withAgentSpan("agent.reply", async () => {
     const languageModel = options.languageModel ?? openAILanguageModel;
     const request: ReplyRequest = {
       model: languageModel(options.apiKey, options.model),
-      prompt: message,
+      messages: [...(options.prior ?? []), { role: "user", content: message }],
       instructions: INSTRUCTIONS,
       telemetry: {
         recordInputs: false,
