@@ -106,3 +106,4 @@ important.csv
 *.iws
 *.code-workspace
 .notes/
+.DS_Store
