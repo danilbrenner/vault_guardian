@@ -62,6 +62,20 @@ test("a parent walk loads only that chain and a fork does not include the other 
   }
 });
 
+test("a cycle stops the parent walk", async () => {
+  const { store, cleanup } = await tempStore();
+  try {
+    store.insert(row(1, 2, "user", "first"));
+    store.insert(row(2, 1, "assistant", "second"));
+    store.insert(row(5, 5, "user", "self"));
+    assert.deepEqual(store.chain(1).map((item) => item.messageId), [2, 1]);
+    assert.deepEqual(store.chain(5).map((item) => item.messageId), [5]);
+  } finally {
+    store.close();
+    await cleanup();
+  }
+});
+
 test("a missing parent stops the walk and that turn uses only the parent text Telegram included", async () => {
   const { store, cleanup } = await tempStore();
   try {

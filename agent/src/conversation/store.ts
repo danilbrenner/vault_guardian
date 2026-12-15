@@ -1,6 +1,6 @@
 // Reply chains live in vault-guardian.db next to the important-item CSV.
-// One row is one message. The chain is the parent walk, not a scan of the table.
-// Message text is not logged.
+// One row is one message. The chain is a recursive CTE over reply_to_id, not a scan of the table.
+// A cycle stops the walk. Message text is not logged.
 
 import { mkdirSync } from "node:fs";
 import path from "node:path";
@@ -43,10 +43,36 @@ export function openConversation(file: string): ConversationStore {
     INSERT INTO messages (message_id, reply_to_id, role, message, received_at)
     VALUES (?, ?, ?, ?, ?)
   `);
-  const one = db.prepare(`
+  const walk = db.prepare(`
+    WITH RECURSIVE chain AS (
+      SELECT
+        message_id,
+        reply_to_id,
+        role,
+        message,
+        received_at,
+        0 AS depth,
+        ',' || message_id || ',' AS seen
+      FROM messages
+      WHERE message_id = ?
+
+      UNION ALL
+
+      SELECT
+        parent.message_id,
+        parent.reply_to_id,
+        parent.role,
+        parent.message,
+        parent.received_at,
+        chain.depth + 1,
+        chain.seen || parent.message_id || ','
+      FROM messages AS parent
+      JOIN chain ON parent.message_id = chain.reply_to_id
+      WHERE instr(chain.seen, ',' || parent.message_id || ',') = 0
+    )
     SELECT message_id, reply_to_id, role, message, received_at
-    FROM messages
-    WHERE message_id = ?
+    FROM chain
+    ORDER BY depth DESC
   `);
   const all = db.prepare(`
     SELECT message_id, reply_to_id, role, message, received_at
@@ -62,19 +88,11 @@ export function openConversation(file: string): ConversationStore {
       }
     },
     chain(messageId) {
-      const pathRows: StoredMessage[] = [];
-      const seen = new Set<number>();
-      let current: number | null = messageId;
-      while (current !== null) {
-        if (seen.has(current)) break;
-        seen.add(current);
-        const row = readRow(one.get(current));
-        if (!row) break;
-        pathRows.push(row);
-        current = row.replyToId;
-      }
-      pathRows.reverse();
-      return pathRows;
+      return walk.all(messageId).map((row) => {
+        const parsed = readRow(row);
+        if (!parsed) throw new Error("conversation row is invalid");
+        return parsed;
+      });
     },
     list() {
       return all.all().map((row) => {
