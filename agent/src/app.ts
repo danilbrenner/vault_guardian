@@ -85,7 +85,7 @@ async function createAgent(config: AgentConfig, deps: AppDeps): Promise<Agent> {
   };
 
   try {
-    chains = openConversation(chainsDbPath(config.file));
+    chains = openConversation(chainsDbPath(config.file), config.chatId);
     const enqueue = createQueue();
     
     const tools = {

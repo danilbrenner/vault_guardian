@@ -1,5 +1,6 @@
 // Reply chains live in vault-guardian.db next to the important-item CSV.
-// One row is one message. The chain is a recursive CTE over reply_to_id, not a scan of the table.
+// One row is one message. Message ids are unique per chat, so the key includes the chat id.
+// The chain is a recursive CTE over reply_to_id, not a scan of the table.
 // A cycle stops the walk. A turn is pending, ready, or done so a replay can resume.
 // The database and its directory are private to this user. Message text is not logged.
 
@@ -38,7 +39,7 @@ export function chainsDbPath(importantPath: string): string {
   return path.join(path.dirname(importantPath), "vault-guardian.db");
 }
 
-export function openConversation(file: string): ConversationStore {
+export function openConversation(file: string, chatId: number): ConversationStore {
   const dir = path.dirname(file);
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   chmodSync(dir, 0o700);
@@ -47,29 +48,15 @@ export function openConversation(file: string): ConversationStore {
   chmodSync(file, 0o600);
   const db = new DatabaseSync(file);
   chmodSync(file, 0o600);
-  db.exec(`
-    CREATE TABLE IF NOT EXISTS messages (
-      message_id INTEGER PRIMARY KEY,
-      reply_to_id INTEGER,
-      role TEXT NOT NULL CHECK (role IN ('user', 'assistant')),
-      message TEXT NOT NULL,
-      received_at TEXT NOT NULL
-    )
-  `);
-  db.exec(`
-    CREATE TABLE IF NOT EXISTS turns (
-      message_id INTEGER PRIMARY KEY,
-      status TEXT NOT NULL CHECK (status IN ('pending', 'ready', 'done')),
-      draft TEXT
-    )
-  `);
+  ensureSchema(db, chatId);
   const insert = db.prepare(`
-    INSERT INTO messages (message_id, reply_to_id, role, message, received_at)
-    VALUES (?, ?, ?, ?, ?)
+    INSERT INTO messages (chat_id, message_id, reply_to_id, role, message, received_at)
+    VALUES (?, ?, ?, ?, ?, ?)
   `);
   const walk = db.prepare(`
     WITH RECURSIVE chain AS (
       SELECT
+        chat_id,
         message_id,
         reply_to_id,
         role,
@@ -78,11 +65,12 @@ export function openConversation(file: string): ConversationStore {
         0 AS depth,
         ',' || message_id || ',' AS seen
       FROM messages
-      WHERE message_id = ?
+      WHERE chat_id = ? AND message_id = ?
 
       UNION ALL
 
       SELECT
+        parent.chat_id,
         parent.message_id,
         parent.reply_to_id,
         parent.role,
@@ -91,7 +79,7 @@ export function openConversation(file: string): ConversationStore {
         chain.depth + 1,
         chain.seen || parent.message_id || ','
       FROM messages AS parent
-      JOIN chain ON parent.message_id = chain.reply_to_id
+      JOIN chain ON parent.chat_id = chain.chat_id AND parent.message_id = chain.reply_to_id
       WHERE instr(chain.seen, ',' || parent.message_id || ',') = 0
     )
     SELECT message_id, reply_to_id, role, message, received_at
@@ -99,69 +87,73 @@ export function openConversation(file: string): ConversationStore {
     ORDER BY depth DESC
   `);
   const insertTurn = db.prepare(`
-    INSERT INTO turns (message_id, status, draft) VALUES (?, 'pending', NULL)
+    INSERT INTO turns (chat_id, message_id, status, draft) VALUES (?, ?, 'pending', NULL)
   `);
   const turnById = db.prepare(`
-    SELECT status, draft FROM turns WHERE message_id = ?
+    SELECT status, draft FROM turns WHERE chat_id = ? AND message_id = ?
   `);
   const messageById = db.prepare(`
-    SELECT message_id FROM messages WHERE message_id = ?
+    SELECT message_id FROM messages WHERE chat_id = ? AND message_id = ?
   `);
   const assistantChild = db.prepare(`
-    SELECT message_id FROM messages WHERE reply_to_id = ? AND role = 'assistant' LIMIT 1
+    SELECT message_id FROM messages
+    WHERE chat_id = ? AND reply_to_id = ? AND role = 'assistant'
+    LIMIT 1
   `);
   const markReady = db.prepare(`
-    UPDATE turns SET status = 'ready', draft = ? WHERE message_id = ? AND status = 'pending'
+    UPDATE turns SET status = 'ready', draft = ?
+    WHERE chat_id = ? AND message_id = ? AND status = 'pending'
   `);
   const markDone = db.prepare(`
-    INSERT INTO turns (message_id, status, draft) VALUES (?, 'done', NULL)
-    ON CONFLICT(message_id) DO UPDATE SET status = 'done', draft = NULL
+    INSERT INTO turns (chat_id, message_id, status, draft) VALUES (?, ?, 'done', NULL)
+    ON CONFLICT(chat_id, message_id) DO UPDATE SET status = 'done', draft = NULL
   `);
   const insertAssistant = db.prepare(`
-    INSERT OR IGNORE INTO messages (message_id, reply_to_id, role, message, received_at)
-    VALUES (?, ?, ?, ?, ?)
+    INSERT OR IGNORE INTO messages (chat_id, message_id, reply_to_id, role, message, received_at)
+    VALUES (?, ?, ?, ?, ?, ?)
   `);
   const all = db.prepare(`
     SELECT message_id, reply_to_id, role, message, received_at
     FROM messages
+    WHERE chat_id = ?
     ORDER BY message_id
   `);
   return {
     insert(row) {
       stored(() => {
-        insert.run(row.messageId, row.replyToId, row.role, row.message, row.receivedAt);
+        insert.run(chatId, row.messageId, row.replyToId, row.role, row.message, row.receivedAt);
       });
     },
     claim(row) {
-      const saved = turnById.get(row.messageId);
+      const saved = turnById.get(chatId, row.messageId);
       if (saved) {
         const existing = readTurn(saved);
         if (!existing) throw new Error("conversation row is invalid");
         return existing;
       }
-      if (messageById.get(row.messageId)) {
-        if (assistantChild.get(row.messageId)) {
+      if (messageById.get(chatId, row.messageId)) {
+        if (assistantChild.get(chatId, row.messageId)) {
           stored(() => {
-            markDone.run(row.messageId);
+            markDone.run(chatId, row.messageId);
           });
           return { status: "done", draft: null };
         }
         stored(() => {
-          insertTurn.run(row.messageId);
+          insertTurn.run(chatId, row.messageId);
         });
         return { status: "pending", draft: null };
       }
       stored(() => {
         transaction(db, () => {
-          insert.run(row.messageId, row.replyToId, row.role, row.message, row.receivedAt);
-          insertTurn.run(row.messageId);
+          insert.run(chatId, row.messageId, row.replyToId, row.role, row.message, row.receivedAt);
+          insertTurn.run(chatId, row.messageId);
         });
       });
       return { status: "pending", draft: null };
     },
     stage(messageId, draft) {
       stored(() => {
-        const result = markReady.run(draft, messageId);
+        const result = markReady.run(draft, chatId, messageId);
         if (result.changes !== 1) throw new Error("conversation message was not stored");
       });
     },
@@ -170,20 +162,20 @@ export function openConversation(file: string): ConversationStore {
       const userMessageId = row.replyToId;
       stored(() => {
         transaction(db, () => {
-          insertAssistant.run(row.messageId, row.replyToId, row.role, row.message, row.receivedAt);
-          markDone.run(userMessageId);
+          insertAssistant.run(chatId, row.messageId, row.replyToId, row.role, row.message, row.receivedAt);
+          markDone.run(chatId, userMessageId);
         });
       });
     },
     chain(messageId) {
-      return walk.all(messageId).map((row) => {
+      return walk.all(chatId, messageId).map((row) => {
         const parsed = readRow(row);
         if (!parsed) throw new Error("conversation row is invalid");
         return parsed;
       });
     },
     list() {
-      return all.all().map((row) => {
+      return all.all(chatId).map((row) => {
         const parsed = readRow(row);
         if (!parsed) throw new Error("conversation row is invalid");
         return parsed;
@@ -193,6 +185,98 @@ export function openConversation(file: string): ConversationStore {
       db.close();
     },
   };
+}
+
+function ensureSchema(db: DatabaseSync, chatId: number): void {
+  const messageColumns = columnNames(db, "messages");
+  const turnColumns = columnNames(db, "turns");
+  if (messageColumns.includes("chat_id") && turnColumns.includes("chat_id")) return;
+  transaction(db, () => {
+    if (!messageColumns.includes("chat_id")) {
+      if (messageColumns.length === 0) createMessages(db);
+      else migrateMessages(db, chatId);
+    }
+    if (!turnColumns.includes("chat_id")) {
+      if (turnColumns.length === 0) createTurns(db);
+      else migrateTurns(db, chatId);
+    }
+  });
+}
+
+function columnNames(db: DatabaseSync, table: "messages" | "turns"): string[] {
+  const pragma = table === "messages" ? "PRAGMA table_info(messages)" : "PRAGMA table_info(turns)";
+  return db.prepare(pragma).all().flatMap((row) => {
+    if (typeof row !== "object" || row === null || !("name" in row) || typeof row.name !== "string") return [];
+    return [row.name];
+  });
+}
+
+function createMessages(db: DatabaseSync): void {
+  db.exec(`
+    CREATE TABLE messages (
+      chat_id INTEGER NOT NULL,
+      message_id INTEGER NOT NULL,
+      reply_to_id INTEGER,
+      role TEXT NOT NULL CHECK (role IN ('user', 'assistant')),
+      message TEXT NOT NULL,
+      received_at TEXT NOT NULL,
+      PRIMARY KEY (chat_id, message_id)
+    )
+  `);
+}
+
+function createTurns(db: DatabaseSync): void {
+  db.exec(`
+    CREATE TABLE turns (
+      chat_id INTEGER NOT NULL,
+      message_id INTEGER NOT NULL,
+      status TEXT NOT NULL CHECK (status IN ('pending', 'ready', 'done')),
+      draft TEXT,
+      PRIMARY KEY (chat_id, message_id)
+    )
+  `);
+}
+
+function migrateMessages(db: DatabaseSync, chatId: number): void {
+  createMessagesNext(db);
+  db.prepare(`
+    INSERT INTO messages_next (chat_id, message_id, reply_to_id, role, message, received_at)
+    SELECT ?, message_id, reply_to_id, role, message, received_at FROM messages
+  `).run(chatId);
+  db.exec("DROP TABLE messages");
+  db.exec("ALTER TABLE messages_next RENAME TO messages");
+}
+
+function createMessagesNext(db: DatabaseSync): void {
+  db.exec(`
+    CREATE TABLE messages_next (
+      chat_id INTEGER NOT NULL,
+      message_id INTEGER NOT NULL,
+      reply_to_id INTEGER,
+      role TEXT NOT NULL CHECK (role IN ('user', 'assistant')),
+      message TEXT NOT NULL,
+      received_at TEXT NOT NULL,
+      PRIMARY KEY (chat_id, message_id)
+    )
+  `);
+}
+
+function migrateTurns(db: DatabaseSync, chatId: number): void {
+  db.exec(`
+    CREATE TABLE turns_next (
+      chat_id INTEGER NOT NULL,
+      message_id INTEGER NOT NULL,
+      status TEXT NOT NULL CHECK (status IN ('pending', 'ready', 'done')),
+      draft TEXT,
+      PRIMARY KEY (chat_id, message_id)
+    )
+  `);
+  db.prepare(`
+    INSERT INTO turns_next (chat_id, message_id, status, draft)
+    SELECT ?, message_id, status, draft FROM turns
+  `).run(chatId);
+  db.exec("DROP TABLE turns");
+  db.exec("ALTER TABLE turns_next RENAME TO turns");
 }
 
 function stored(run: () => void): void {

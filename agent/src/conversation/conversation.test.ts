@@ -4,6 +4,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
+import { DatabaseSync } from "node:sqlite";
 
 import type { BotFullInfo, Update } from "grammy/types";
 
@@ -37,12 +38,87 @@ test("the database and its directory are private to this user", async () => {
   const data = path.join(dir, "data");
   mkdirSync(data, { mode: 0o755 });
   const file = path.join(data, "vault-guardian.db");
-  const store = openConversation(file);
+  const store = openConversation(file, 42);
   try {
     assert.equal(statSync(data).mode & 0o777, 0o700);
     assert.equal(statSync(file).mode & 0o777, 0o600);
   } finally {
     store.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("message ids from another chat do not collide or leak", async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), "vault-guardian-chats-"));
+  const file = path.join(dir, "vault-guardian.db");
+  const first = openConversation(file, 42);
+  try {
+    first.insert(row(1, null, "user", "secret from the old chat"));
+  } finally {
+    first.close();
+  }
+  const second = openConversation(file, 99);
+  try {
+    assert.deepEqual(second.list(), []);
+    assert.deepEqual(second.chain(1), []);
+    second.insert(row(1, null, "user", "new chat"));
+    assert.deepEqual(second.chain(1).map((item) => item.message), ["new chat"]);
+    assert.equal(JSON.stringify(second.list()).includes("secret from the old chat"), false);
+  } finally {
+    second.close();
+  }
+  const again = openConversation(file, 42);
+  try {
+    assert.deepEqual(again.chain(1).map((item) => item.message), ["secret from the old chat"]);
+  } finally {
+    again.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("an unscoped database is attributed to the chat that opens it", async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), "vault-guardian-migrate-"));
+  const file = path.join(dir, "vault-guardian.db");
+  const legacy = new DatabaseSync(file);
+  legacy.exec(`
+    CREATE TABLE messages (
+      message_id INTEGER PRIMARY KEY,
+      reply_to_id INTEGER,
+      role TEXT NOT NULL,
+      message TEXT NOT NULL,
+      received_at TEXT NOT NULL
+    )
+  `);
+  legacy.exec(`
+    CREATE TABLE turns (
+      message_id INTEGER PRIMARY KEY,
+      status TEXT NOT NULL,
+      draft TEXT
+    )
+  `);
+  legacy.prepare("INSERT INTO turns (message_id, status, draft) VALUES (?, ?, ?)").run(1, "pending", null);
+  legacy.prepare("INSERT INTO messages (message_id, reply_to_id, role, message, received_at) VALUES (?, ?, ?, ?, ?)").run(
+    1,
+    null,
+    "user",
+    "old secret",
+    "2026-12-12T00:00:00.000Z",
+  );
+  legacy.close();
+  const owner = openConversation(file, 42);
+  try {
+    assert.deepEqual(owner.chain(1).map((item) => item.message), ["old secret"]);
+  } finally {
+    owner.close();
+  }
+  const other = openConversation(file, 7);
+  try {
+    assert.deepEqual(other.chain(1), []);
+    assert.equal(JSON.stringify(other.list()).includes("old secret"), false);
+    other.insert(row(1, null, "user", "other chat"));
+    assert.deepEqual(other.chain(1).map((item) => item.message), ["other chat"]);
+  } finally {
+    other.close();
     await rm(dir, { recursive: true, force: true });
   }
 });
@@ -462,7 +538,7 @@ function replyUpdate(messageId: number, replyToId: number, text: string): Update
 
 async function tempStore(): Promise<{ store: ConversationStore; cleanup: () => Promise<void> }> {
   const dir = await mkdtemp(path.join(tmpdir(), "vault-guardian-chains-"));
-  const store = openConversation(path.join(dir, "vault-guardian.db"));
+  const store = openConversation(path.join(dir, "vault-guardian.db"), 42);
   return {
     store,
     cleanup: () => rm(dir, { recursive: true, force: true }),
