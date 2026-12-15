@@ -30,6 +30,7 @@ export type ConversationStore = {
   claim(row: StoredMessage): TurnState;
   stage(messageId: number, draft: string): void;
   complete(row: StoredMessage): void;
+  remember(row: StoredMessage): void;
   chain(messageId: number): StoredMessage[];
   list(): StoredMessage[];
   close(): void;
@@ -108,7 +109,7 @@ export function openConversation(file: string, chatId: number): ConversationStor
     INSERT INTO turns (chat_id, message_id, status, draft) VALUES (?, ?, 'done', NULL)
     ON CONFLICT(chat_id, message_id) DO UPDATE SET status = 'done', draft = NULL
   `);
-  const insertAssistant = db.prepare(`
+  const insertIfAbsent = db.prepare(`
     INSERT OR IGNORE INTO messages (chat_id, message_id, reply_to_id, role, message, received_at)
     VALUES (?, ?, ?, ?, ?, ?)
   `);
@@ -162,9 +163,14 @@ export function openConversation(file: string, chatId: number): ConversationStor
       const userMessageId = row.replyToId;
       stored(() => {
         transaction(db, () => {
-          insertAssistant.run(chatId, row.messageId, row.replyToId, row.role, row.message, row.receivedAt);
+          insertIfAbsent.run(chatId, row.messageId, row.replyToId, row.role, row.message, row.receivedAt);
           markDone.run(chatId, userMessageId);
         });
+      });
+    },
+    remember(row) {
+      stored(() => {
+        insertIfAbsent.run(chatId, row.messageId, row.replyToId, row.role, row.message, row.receivedAt);
       });
     },
     chain(messageId) {

@@ -168,19 +168,25 @@ test("a cycle stops the parent walk", async () => {
   }
 });
 
-test("a missing parent stops the walk and that turn uses only the parent text Telegram included", async () => {
+test("a missing parent is stored so the next reply keeps that ancestor", async () => {
   const { store, cleanup } = await tempStore();
   try {
-    assert.deepEqual(priorMessages(store, {
+    const parent = {
       messageId: 99,
       text: "I couldn't complete that request. Please try again.",
+      role: "assistant" as const,
+      receivedAt: "2026-12-12T00:00:00.000Z",
+    };
+    assert.deepEqual(priorMessages(store, parent), [{
       role: "assistant",
-    }), [{
-      role: "assistant",
-      content: "I couldn't complete that request. Please try again.",
+      content: parent.text,
     }]);
     store.insert(row(8, 99, "user", "make this one important"));
-    assert.deepEqual(store.chain(8).map((item) => item.messageId), [8]);
+    assert.deepEqual(store.chain(8).map((item) => item.messageId), [99, 8]);
+    assert.deepEqual(priorMessages(store, { ...parent, text: "" }), [{
+      role: "assistant",
+      content: parent.text,
+    }]);
     assert.deepEqual(priorMessages(store, null), []);
   } finally {
     store.close();

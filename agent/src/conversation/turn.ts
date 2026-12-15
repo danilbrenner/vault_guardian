@@ -1,5 +1,6 @@
 // A user row is stored before the model call. The reply text is stored before send.
-// An assistant row is stored only after Telegram accepts the send. The failure sentence is not stored.
+// An assistant row is stored only after Telegram accepts the send. The failure sentence is not stored as our reply.
+// A parent Telegram included but we did not store is saved, so the next reply still sees it.
 // A replay resumes from the stored turn and does not repeat a completed reply.
 // A report is an assistant row with no parent. Its prompt is not stored.
 
@@ -14,6 +15,7 @@ export type IncomingTurn = {
     messageId: number;
     text: string;
     role: Role;
+    receivedAt: string;
   } | null;
 };
 
@@ -80,6 +82,13 @@ export function priorMessages(
   const stored = store.chain(replyTo.messageId);
   if (stored.length > 0) return stored.map(asChatMessage);
   if (replyTo.text === "") return [];
+  store.remember({
+    messageId: replyTo.messageId,
+    replyToId: null,
+    role: replyTo.role,
+    message: replyTo.text,
+    receivedAt: replyTo.receivedAt,
+  });
   return [{ role: replyTo.role, content: replyTo.text }];
 }
 

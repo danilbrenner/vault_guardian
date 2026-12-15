@@ -152,6 +152,7 @@ function incomingTurn(message: Message, text: string): IncomingTurn {
           messageId: parent.message_id,
           text: parentText,
           role: fromBot ? "assistant" : "user",
+          receivedAt: new Date(parent.date * 1000).toISOString(),
         }
       : null,
   };
