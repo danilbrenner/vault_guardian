@@ -7,7 +7,7 @@ import { test } from "node:test";
 import type { LanguageModel, ToolSet } from "ai";
 
 import { ConfigError, importantPath } from "../env.ts";
-import { main } from "../index.ts";
+import { main } from "../app.ts";
 import { sessionFromCaller } from "../vault/client.ts";
 import type { Login } from "../vault/items.ts";
 import { loginsFromList } from "../vault/items.ts";

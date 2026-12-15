@@ -9,7 +9,7 @@ import { GrammyError } from "grammy";
 import { ConfigError } from "../env.ts";
 import { findingFingerprint, type Finding } from "../important/findings.ts";
 import { saveImportant } from "../important/store.ts";
-import { main } from "../index.ts";
+import { main } from "../app.ts";
 import type { Login } from "../vault/items.ts";
 import {
   DAILY_PROMPT,

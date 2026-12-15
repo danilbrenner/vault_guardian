@@ -9,7 +9,7 @@ import type { ReplyRequest } from "./agent/reply.ts";
 import { DAILY_PROMPT } from "./schedule/schedule.ts";
 import { ConfigError } from "./env.ts";
 import { HELP_TEXT } from "./agent/reply.ts";
-import { main } from "./index.ts";
+import { main } from "./app.ts";
 import type { DropLog } from "./telegram/allowlist.ts";
 import { createBot } from "./telegram/telegram.ts";
 import type { VaultSession } from "./vault/client.ts";
