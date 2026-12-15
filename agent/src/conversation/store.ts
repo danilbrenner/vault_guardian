@@ -1,9 +1,9 @@
 // Reply chains live in vault-guardian.db next to the important-item CSV.
 // One row is one message. The chain is a recursive CTE over reply_to_id, not a scan of the table.
 // A cycle stops the walk. A turn is pending, ready, or done so a replay can resume.
-// Message text is not logged.
+// The database and its directory are private to this user. Message text is not logged.
 
-import { mkdirSync } from "node:fs";
+import { chmodSync, closeSync, mkdirSync, openSync } from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
@@ -39,8 +39,14 @@ export function chainsDbPath(importantPath: string): string {
 }
 
 export function openConversation(file: string): ConversationStore {
-  mkdirSync(path.dirname(file), { recursive: true });
+  const dir = path.dirname(file);
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  chmodSync(dir, 0o700);
+  const fd = openSync(file, "a", 0o600);
+  closeSync(fd);
+  chmodSync(file, 0o600);
   const db = new DatabaseSync(file);
+  chmodSync(file, 0o600);
   db.exec(`
     CREATE TABLE IF NOT EXISTS messages (
       message_id INTEGER PRIMARY KEY,

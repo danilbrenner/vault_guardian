@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { mkdirSync, statSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -30,6 +31,21 @@ const botInfo: BotFullInfo = {
   can_manage_bots: false,
   supports_join_request_queries: false,
 };
+
+test("the database and its directory are private to this user", async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), "vault-guardian-perms-"));
+  const data = path.join(dir, "data");
+  mkdirSync(data, { mode: 0o755 });
+  const file = path.join(data, "vault-guardian.db");
+  const store = openConversation(file);
+  try {
+    assert.equal(statSync(data).mode & 0o777, 0o700);
+    assert.equal(statSync(file).mode & 0o777, 0o600);
+  } finally {
+    store.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
 
 test("the database sits next to the important-item CSV", () => {
   assert.equal(
