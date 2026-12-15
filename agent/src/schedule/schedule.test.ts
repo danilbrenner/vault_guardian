@@ -182,7 +182,7 @@ test("an invalid cron does not connect or start polling", async () => {
       OPENAI_API_KEY: "sk-test",
       OPENAI_MODEL: "gpt-test",
       MCP_BASE_URL: "http://mcp:8080",
-      IMPORTANT_PATH: "/tmp/vault-guardian-unused.csv",
+      IMPORTANT_PATH: "/tmp/vault-guardian-unused/important.csv",
       DAILY_CRON: "not cron",
     }, {
       connect: async () => {
@@ -207,7 +207,7 @@ test("entrypoint schedules before polling and stops after", async () => {
     OPENAI_API_KEY: "sk-test",
     OPENAI_MODEL: "gpt-test",
     MCP_BASE_URL: "http://mcp:8080",
-    IMPORTANT_PATH: "/tmp/vault-guardian-unused.csv",
+    IMPORTANT_PATH: "/tmp/vault-guardian-unused/important.csv",
   }, {
     connect: async () => ({
       tools: async () => ({}),

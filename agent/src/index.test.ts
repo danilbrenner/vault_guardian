@@ -20,7 +20,7 @@ const readyEnv = {
   OPENAI_API_KEY: "sk-test",
   OPENAI_MODEL: "gpt-test",
   MCP_BASE_URL: "http://mcp:8080",
-  IMPORTANT_PATH: "/tmp/vault-guardian-unused.csv",
+  IMPORTANT_PATH: "/tmp/vault-guardian-unused/important.csv",
 };
 
 const botInfo: BotFullInfo = {
@@ -64,7 +64,7 @@ test("entrypoint uses the token from the environment and starts polling", async 
       OPENAI_API_KEY: "sk-test",
       OPENAI_MODEL: "gpt-test",
       MCP_BASE_URL: "http://mcp:8080",
-      IMPORTANT_PATH: "/tmp/vault-guardian-unused.csv",
+      IMPORTANT_PATH: "/tmp/vault-guardian-unused/important.csv",
     },
     {
       start: async (bot) => {
@@ -133,7 +133,7 @@ test("entrypoint uses ALLOWED_CHAT_ID and drops other chats", async () => {
       OPENAI_API_KEY: "sk-test",
       OPENAI_MODEL: "gpt-test",
       MCP_BASE_URL: "http://mcp:8080",
-      IMPORTANT_PATH: "/tmp/vault-guardian-unused.csv",
+      IMPORTANT_PATH: "/tmp/vault-guardian-unused/important.csv",
     },
     {
       start: async (started) => {
