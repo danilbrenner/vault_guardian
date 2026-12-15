@@ -96,6 +96,101 @@ test("a missing parent stops the walk and that turn uses only the parent text Te
   }
 });
 
+test("a replayed update resumes a stored turn instead of sending a failure reply", async () => {
+  const { store, cleanup } = await tempStore();
+  try {
+    const hooks = conversationHooks(store, () => "2026-12-12T00:00:00.000Z");
+    hooks.begin({
+      messageId: 12,
+      text: "what is weak?",
+      receivedAt: "2026-12-12T00:00:00.000Z",
+      replyTo: null,
+    });
+    let calls = 0;
+    const bot = createBot("123:test", {
+      allowedChatId: 42,
+      reply: async () => {
+        calls += 1;
+        return "GitHub is weak.";
+      },
+      conversation: hooks,
+    });
+    bot.botInfo = botInfo;
+    const sent: string[] = [];
+    bot.api.config.use(async (_prev, method, payload) => {
+      if (method === "sendRichMessage" || method === "sendMessage") {
+        const text = payload && typeof payload === "object" && "rich_message" in payload
+          && payload.rich_message !== null
+          && typeof payload.rich_message === "object"
+          && "markdown" in payload.rich_message
+          ? String(payload.rich_message.markdown)
+          : "";
+        sent.push(text);
+      }
+      return {
+        ok: true,
+        result: { message_id: 13, date: 1, chat: { id: 42, type: "private", first_name: "Danil" } },
+      } as never;
+    });
+    await bot.handleUpdate(textUpdate("what is weak?", 12));
+    assert.equal(calls, 1);
+    assert.deepEqual(sent, ["GitHub is weak."]);
+    assert.equal(store.list().filter((item) => item.role === "user").length, 1);
+    assert.equal(store.list().some((item) => item.message === "I couldn't complete that request. Please try again."), false);
+  } finally {
+    store.close();
+    await cleanup();
+  }
+});
+
+test("a completed turn is not repeated and a stored reply is sent without another model call", async () => {
+  const { store, cleanup } = await tempStore();
+  try {
+    const hooks = conversationHooks(store, () => "2026-12-12T00:00:00.000Z");
+    let calls = 0;
+    const bot = createBot("123:test", {
+      allowedChatId: 42,
+      reply: async () => {
+        calls += 1;
+        return "from the model";
+      },
+      conversation: hooks,
+    });
+    bot.botInfo = botInfo;
+    const sent: string[] = [];
+    bot.api.config.use(async (_prev, method, payload) => {
+      if (method === "sendRichMessage" || method === "sendMessage") {
+        const text = payload && typeof payload === "object" && "rich_message" in payload
+          && payload.rich_message !== null
+          && typeof payload.rich_message === "object"
+          && "markdown" in payload.rich_message
+          ? String(payload.rich_message.markdown)
+          : "";
+        sent.push(text);
+      }
+      return {
+        ok: true,
+        result: { message_id: 13, date: 1, chat: { id: 42, type: "private", first_name: "Danil" } },
+      } as never;
+    });
+    hooks.begin({
+      messageId: 12,
+      text: "what is weak?",
+      receivedAt: "2026-12-12T00:00:00.000Z",
+      replyTo: null,
+    });
+    hooks.stage(12, "already answered");
+    await bot.handleUpdate(textUpdate("what is weak?", 12));
+    await bot.handleUpdate(textUpdate("what is weak?", 12));
+    assert.equal(calls, 0);
+    assert.deepEqual(sent, ["already answered"]);
+    assert.equal(store.list().some((item) => item.role === "assistant" && item.message === "already answered"), true);
+  } finally {
+    store.close();
+    await cleanup();
+  }
+});
+
 test("a failed send keeps the user row and does not store the reply or the failure sentence", async () => {
   const { store, cleanup } = await tempStore();
   try {

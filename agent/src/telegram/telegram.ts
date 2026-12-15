@@ -100,17 +100,21 @@ async function handleText(
 ): Promise<void> {
   const message = ctx.message;
   if (!message || !("text" in message) || typeof message.text !== "string") return;
-  await reactSafely(ctx, "👀");
   const replyParameters: ReplyParameters = {
     message_id: message.message_id,
     ...boundedQuote(message.text, message.entities),
   };
   const direct = isDirectCommand(message.text);
   try {
-    const prior = options.conversation && !direct
+    const started = options.conversation && !direct
       ? options.conversation.begin(incomingTurn(message, message.text))
       : undefined;
-    const reply = await options.reply(message.text, prior);
+    if (started?.status === "done") return;
+    await reactSafely(ctx, "👀");
+    const reply = started?.status === "ready"
+      ? started.reply
+      : await options.reply(message.text, started?.status === "pending" ? started.prior : undefined);
+    if (started?.status === "pending") options.conversation?.stage(message.message_id, reply);
     const sentId = await sendFormatted(ctx.api, message.chat.id, reply, { reply_parameters: replyParameters });
     if (options.conversation && !direct) {
       try {

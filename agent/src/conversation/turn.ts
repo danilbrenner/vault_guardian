@@ -1,5 +1,6 @@
-// A user row is stored before the model call. An assistant row is stored
-// only after Telegram accepts the send. The failure sentence is not stored.
+// A user row is stored before the model call. The reply text is stored before send.
+// An assistant row is stored only after Telegram accepts the send. The failure sentence is not stored.
+// A replay resumes from the stored turn and does not repeat a completed reply.
 // A report is an assistant row with no parent. Its prompt is not stored.
 
 import type { ChatMessage } from "../agent/reply.ts";
@@ -16,25 +17,36 @@ export type IncomingTurn = {
   } | null;
 };
 
+export type BeginResult =
+  | { status: "done" }
+  | { status: "pending"; prior: ChatMessage[] }
+  | { status: "ready"; reply: string };
+
 export type ConversationHooks = {
-  begin(turn: IncomingTurn): ChatMessage[];
+  begin(turn: IncomingTurn): BeginResult;
+  stage(messageId: number, reply: string): void;
   commit(sent: { messageId: number; text: string; replyToId: number }): void;
 };
 
 export function conversationHooks(store: ConversationStore, now: () => string = () => new Date().toISOString()): ConversationHooks {
   return {
     begin(turn) {
-      store.insert({
+      const state = store.claim({
         messageId: turn.messageId,
         replyToId: turn.replyTo?.messageId ?? null,
         role: "user",
         message: turn.text,
         receivedAt: turn.receivedAt,
       });
-      return priorMessages(store, turn.replyTo);
+      if (state.status === "done") return { status: "done" };
+      if (state.status === "ready" && state.draft) return { status: "ready", reply: state.draft };
+      return { status: "pending", prior: priorMessages(store, turn.replyTo) };
+    },
+    stage(messageId, reply) {
+      store.stage(messageId, reply);
     },
     commit(sent) {
-      store.insert({
+      store.complete({
         messageId: sent.messageId,
         replyToId: sent.replyToId,
         role: "assistant",
