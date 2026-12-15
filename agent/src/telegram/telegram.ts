@@ -4,7 +4,7 @@
 import { Bot, GrammyError, type Context } from "grammy";
 import type { BotCommand, Message, MessageEntity, ReplyParameters } from "grammy/types";
 
-import { isDirectCommand, type ChatMessage } from "../agent/reply.ts";
+import type { ChatMessage } from "../agent/reply.ts";
 import type { Enqueue } from "../conversation/queue.ts";
 import type { ConversationHooks, IncomingTurn } from "../conversation/turn.ts";
 import { allowOnly, type DropLog } from "./allowlist.ts";
@@ -104,9 +104,8 @@ async function handleText(
     message_id: message.message_id,
     ...boundedQuote(message.text, message.entities),
   };
-  const direct = isDirectCommand(message.text);
   try {
-    const started = options.conversation && !direct
+    const started = options.conversation
       ? options.conversation.begin(incomingTurn(message, message.text))
       : undefined;
     if (started?.status === "done") return;
@@ -116,7 +115,7 @@ async function handleText(
       : await options.reply(message.text, started?.status === "pending" ? started.prior : undefined);
     if (started?.status === "pending") options.conversation?.stage(message.message_id, reply);
     const sentId = await sendFormatted(ctx.api, message.chat.id, reply, { reply_parameters: replyParameters });
-    if (options.conversation && !direct) {
+    if (options.conversation) {
       try {
         if (sentId === undefined) throw new Error("telegram send did not return a message id");
         options.conversation.commit({
@@ -142,11 +141,7 @@ async function handleText(
 
 function incomingTurn(message: Message, text: string): IncomingTurn {
   const parent = message.reply_to_message;
-  const parentText = parent && "text" in parent && typeof parent.text === "string"
-    ? parent.text
-    : parent && "caption" in parent && typeof parent.caption === "string"
-      ? parent.caption
-      : "";
+  const parentText = parent ? visibleText(parent) : "";
   const fromBot = parent !== undefined && "from" in parent && parent.from?.is_bot === true;
   return {
     messageId: message.message_id,
@@ -160,6 +155,24 @@ function incomingTurn(message: Message, text: string): IncomingTurn {
         }
       : null,
   };
+}
+
+function visibleText(message: Message): string {
+  if ("text" in message && typeof message.text === "string") return message.text;
+  if ("caption" in message && typeof message.caption === "string") return message.caption;
+  if ("rich_message" in message) return richPlainText(message.rich_message);
+  return "";
+}
+
+function richPlainText(value: unknown): string {
+  if (typeof value === "string") return value;
+  if (Array.isArray(value)) return value.map(richPlainText).join("");
+  if (typeof value !== "object" || value === null) return "";
+  if ("blocks" in value && Array.isArray(value.blocks)) {
+    return value.blocks.map(richPlainText).filter((part) => part !== "").join("\n");
+  }
+  if ("text" in value) return richPlainText(value.text);
+  return "";
 }
 
 function isFormattingRejection(err: unknown): err is GrammyError {

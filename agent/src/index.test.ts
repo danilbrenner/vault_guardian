@@ -283,12 +283,12 @@ test("entrypoint answers direct commands without a model call", async () => {
     },
     languageModel: () => ({}) as LanguageModel,
     start: async (bot) => {
-      const help = await deliver(bot, commandUpdate("/help", 42));
-      const started = await deliver(bot, commandUpdate("/start", 42));
-      const status = await deliver(bot, commandUpdate("/status", 42));
-      const sync = await deliver(bot, commandUpdate("/sync", 42));
-      const report = await deliver(bot, textUpdate("/report", 42, 11));
-      const daily = await deliver(bot, textUpdate(DAILY_PROMPT, 42, 12));
+      const help = await deliver(bot, commandUpdate("/help", 42, 10));
+      const started = await deliver(bot, commandUpdate("/start", 42, 11));
+      const status = await deliver(bot, commandUpdate("/status", 42, 12));
+      const sync = await deliver(bot, commandUpdate("/sync", 42, 13));
+      const report = await deliver(bot, textUpdate("/report", 42, 14));
+      const daily = await deliver(bot, textUpdate(DAILY_PROMPT, 42, 15));
       assert.equal(sentText(help.calls), HELP_TEXT);
       assert.equal(sentText(started.calls), HELP_TEXT);
       assert.equal(sentText(status.calls), [
@@ -306,7 +306,7 @@ test("entrypoint answers direct commands without a model call", async () => {
       assert.equal(sentText(report.calls), "from-model");
       assert.equal(sentText(daily.calls), "from-model");
       for (const [index, text] of ["/SYNC", "/sync now", "/start@bot", " /help"].entries()) {
-        const missed = await deliver(bot, textUpdate(text, 42, 13 + index));
+        const missed = await deliver(bot, textUpdate(text, 42, 16 + index));
         assert.equal(sentText(missed.calls), "from-model", text);
       }
     },

@@ -370,21 +370,70 @@ test("a reply passes the stored chain and not the other fork", async () => {
   }
 });
 
-test("a direct command is not stored", async () => {
+test("a direct command is stored so a later reply keeps that path", async () => {
   const { store, cleanup } = await tempStore();
   try {
+    const seen: Array<{ text: string; prior: unknown }> = [];
     const bot = createBot("123:test", {
       allowedChatId: 42,
-      reply: async () => "help text",
+      reply: async (text, prior) => {
+        seen.push({ text, prior });
+        return text === "/help" ? "help text" : "continued";
+      },
+      conversation: conversationHooks(store, () => "2026-12-12T00:00:00.000Z"),
+    });
+    bot.botInfo = botInfo;
+    let sentId = 3;
+    bot.api.config.use(async (_prev, method) => {
+      const messageId = method === "sendRichMessage" || method === "sendMessage" ? sentId++ : 1;
+      return {
+        ok: true,
+        result: { message_id: messageId, date: 1, chat: { id: 42, type: "private", first_name: "Danil" } },
+      } as never;
+    });
+    await bot.handleUpdate(textUpdate("/help", 5));
+    await bot.handleUpdate(replyUpdate(8, 3, "what does sync do?"));
+    assert.deepEqual(store.chain(4).map((item) => item.message), [
+      "/help",
+      "help text",
+      "what does sync do?",
+      "continued",
+    ]);
+    assert.deepEqual(seen[1], {
+      text: "what does sync do?",
+      prior: [
+        { role: "user", content: "/help" },
+        { role: "assistant", content: "help text" },
+      ],
+    });
+  } finally {
+    store.close();
+    await cleanup();
+  }
+});
+
+test("a reply to a rich message uses its text when text and caption are absent", async () => {
+  const { store, cleanup } = await tempStore();
+  try {
+    const seen: Array<{ text: string; prior: unknown }> = [];
+    const bot = createBot("123:test", {
+      allowedChatId: 42,
+      reply: async (text, prior) => {
+        seen.push({ text, prior });
+        return "continued";
+      },
       conversation: conversationHooks(store),
     });
     bot.botInfo = botInfo;
     bot.api.config.use(async () => ({
       ok: true,
-      result: { message_id: 3, date: 1, chat: { id: 42, type: "private", first_name: "Danil" } },
+      result: { message_id: 9, date: 1, chat: { id: 42, type: "private", first_name: "Danil" } },
     }) as never);
-    await bot.handleUpdate(textUpdate("/help", 5));
-    assert.deepEqual(store.list(), []);
+    await bot.handleUpdate(richReplyUpdate(8, 7, "make this one important"));
+    assert.deepEqual(seen, [{
+      text: "make this one important",
+      prior: [{ role: "assistant", content: "GitHub is weak." }],
+    }]);
   } finally {
     store.close();
     await cleanup();
@@ -514,6 +563,28 @@ function textUpdate(text: string, messageId: number): Update {
       text,
     },
   };
+}
+
+function richReplyUpdate(messageId: number, replyToId: number, text: string): Update {
+  return {
+    update_id: 3,
+    message: {
+      message_id: messageId,
+      date: 1_700_000_000,
+      chat: { id: 42, type: "private", first_name: "Danil" },
+      from: { id: 42, is_bot: false, first_name: "Danil" },
+      text,
+      reply_to_message: {
+        message_id: replyToId,
+        date: 1_700_000_000,
+        chat: { id: 42, type: "private", first_name: "Vault Guardian" },
+        from: { id: 1, is_bot: true, first_name: "Vault Guardian" },
+        rich_message: {
+          blocks: [{ type: "paragraph", text: { type: "bold", text: "GitHub is weak." } }],
+        },
+      },
+    },
+  } as Update;
 }
 
 function replyUpdate(messageId: number, replyToId: number, text: string): Update {
