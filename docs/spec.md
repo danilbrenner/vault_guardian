@@ -267,6 +267,7 @@ Important: 8
 
 - Daily: lightweight check (can be silent if no new critical problems)
 - Weekly: full `/report` pushed to Telegram
+- Shutdown stops new runs and waits for an active scheduled run before closing the database and the vault
 
 ### 4.6 Stack
 

@@ -199,6 +199,74 @@ test("an invalid cron does not connect or start polling", async () => {
   assert.equal(started, false);
 });
 
+test("stopping the scheduler waits for the active run", async () => {
+  let release: (() => void) | undefined;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  let started = false;
+  let weekly: (() => Promise<void>) | undefined;
+  const handle = startScheduler({
+    schedule: (expression, run) => {
+      if (expression === "0 8 * * 1") weekly = run;
+      return { stop: () => {} };
+    },
+    daily: "0 8 * * *",
+    weekly: "0 8 * * 1",
+    runDaily: async () => {},
+    runWeekly: async () => {
+      started = true;
+      await gate;
+    },
+  });
+  const running = weekly?.();
+  await waitFor(() => started);
+  let stopped = false;
+  const stopping = handle.stop().then(() => {
+    stopped = true;
+  });
+  await delay(20);
+  assert.equal(stopped, false);
+  release?.();
+  await running;
+  await stopping;
+  assert.equal(stopped, true);
+});
+
+test("entrypoint waits for the scheduler to finish before closing", async () => {
+  const order: string[] = [];
+  await main({
+    TELEGRAM_BOT_TOKEN: "123:abc",
+    ALLOWED_CHAT_ID: "42",
+    OPENAI_API_KEY: "sk-test",
+    OPENAI_MODEL: "gpt-test",
+    MCP_BASE_URL: "http://mcp:8080",
+    IMPORTANT_PATH: "/tmp/vault-guardian-unused/important.csv",
+  }, {
+    connect: async () => ({
+      tools: async () => ({}),
+      listItems: async () => [],
+      sync: async () => ({ synced_at: "2026-11-29T08:00:00Z", items_count: 0 }),
+      status: async () => ({
+        last_sync: null,
+        cache_age_minutes: 0,
+        items_in_cache: 0,
+        bw_status: "unlocked",
+      }),
+      close: async () => { order.push("close"); },
+    }),
+    schedule: () => ({
+      stop: async () => {
+        order.push("draining");
+        await delay(20);
+        order.push("drained");
+      },
+    }),
+    start: async () => { order.push("start"); },
+  });
+  assert.deepEqual(order, ["start", "draining", "drained", "close"]);
+});
+
 test("entrypoint schedules before polling and stops after", async () => {
   const order: string[] = [];
   await main({
@@ -223,7 +291,7 @@ test("entrypoint schedules before polling and stops after", async () => {
     }),
     schedule: () => {
       order.push("schedule");
-      return { stop: () => order.push("stop") };
+      return { stop: () => { order.push("stop"); } };
     },
     start: async () => { order.push("start"); },
   });
@@ -422,6 +490,12 @@ function login(overrides: Partial<Login> & Pick<Login, "id" | "name">): Login {
 async function tempFile(name: string): Promise<string> {
   const dir = await mkdtemp(path.join(tmpdir(), "vault-guardian-"));
   return path.join(dir, name);
+}
+
+function delay(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    setTimeout(resolve, ms);
+  });
 }
 
 function waitFor(ready: () => boolean): Promise<void> {

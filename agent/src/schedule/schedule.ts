@@ -95,7 +95,7 @@ export function watchVault(options: {
   schedule?: CronScheduler;
   enqueue?: Enqueue;
   rememberSent?: (messageId: number, text: string) => void;
-}): { stop: () => void } {
+}): { stop: () => Promise<void> } {
   const gate = options.enqueue ?? ((run) => run());
   const send = async (text: string): Promise<void> => {
     const sentId = await sendFormatted(options.bot.api, options.chatId, text);
@@ -131,7 +131,7 @@ export function startScheduler(options: {
   runDaily: () => Promise<void>;
   runWeekly: () => Promise<void>;
   onError?: (err: unknown) => void;
-}): { stop: () => void } {
+}): { stop: () => Promise<void> } {
   const schedule = options.schedule ?? scheduleCron;
   const onError = options.onError ?? logSchedulerError;
   let pending = Promise.resolve();
@@ -144,8 +144,9 @@ export function startScheduler(options: {
     schedule(options.weekly, () => enqueue(options.runWeekly)),
   ];
   return {
-    stop: () => {
-      for (const task of tasks) void task.stop();
+    stop: async () => {
+      await Promise.all(tasks.map((task) => Promise.resolve(task.stop()).then(() => undefined, () => undefined)));
+      await pending;
     },
   };
 }

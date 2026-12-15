@@ -20,7 +20,7 @@ export type AppDeps = {
   connect?: (endpoint: string) => Promise<VaultSession>;
   generate?: ReplyGenerate;
   languageModel?: ReplyModel;
-  schedule?: (bot: Bot) => { stop: () => void };
+  schedule?: (bot: Bot) => { stop: () => void | Promise<void> };
 };
 
 type AgentConfig = {
@@ -76,12 +76,15 @@ async function createAgent(config: AgentConfig, deps: AppDeps): Promise<Agent> {
   
   const vault = await connect(config.endpoint);
   let chains: ConversationStore | undefined;
-  let stopSchedule = () => {};
+  let stopSchedule: () => void | Promise<void> = () => {};
   
   const stop = async () => {
-    stopSchedule();
-    chains?.close();
-    await vault.close();
+    try {
+      await stopSchedule();
+    } finally {
+      chains?.close();
+      await vault.close();
+    }
   };
 
   try {
@@ -131,7 +134,7 @@ function productionSchedule(
   chains: ConversationStore,
   reply: Reply,
   enqueue: Enqueue,
-): (bot: Bot) => { stop: () => void } {
+): (bot: Bot) => { stop: () => Promise<void> } {
   return (bot) => watchVault({
     bot,
     chatId: config.chatId,
