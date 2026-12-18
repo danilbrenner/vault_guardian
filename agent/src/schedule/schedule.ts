@@ -8,7 +8,7 @@ import cron, { type ScheduledTask } from "node-cron";
 import { ConfigError, dailyCron, weeklyCron } from "../env.ts";
 import { criticalFindings, findingFingerprint, type Finding } from "../important/findings.ts";
 import { listImportant } from "../important/store.ts";
-import type { Enqueue } from "../conversation/queue.ts";
+import type { Queue } from "../conversation/queue.ts";
 import { sendFormatted, type FormattedApi } from "../telegram/telegram.ts";
 import type { Login } from "../vault/items.ts";
 
@@ -93,10 +93,11 @@ export function watchVault(options: {
   stateFile: string;
   reply: (text: string) => Promise<string>;
   schedule?: CronScheduler;
-  enqueue?: Enqueue;
+  queue?: Queue;
   rememberSent?: (messageId: number, text: string) => void;
 }): { stop: () => Promise<void> } {
-  const gate = options.enqueue ?? ((run) => run());
+  const gate = <T>(run: () => Promise<T>): Promise<T> =>
+    options.queue ? options.queue.enqueue(run) : run();
   const send = async (text: string): Promise<void> => {
     const sentId = await sendFormatted(options.bot.api, options.chatId, text);
     if (!options.rememberSent) return;

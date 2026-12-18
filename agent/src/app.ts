@@ -5,9 +5,8 @@ import type { ToolSet } from "ai";
 import type { Bot } from "grammy";
 
 import { reply as replyTo, type ReplyGenerate, type ReplyModel } from "./agent/reply.ts";
-import { createQueue, type Enqueue } from "./conversation/queue.ts";
+import { SerialQueue, type Queue } from "./conversation/queue.ts";
 import { chainsDbPath, openConversation, type ConversationStore } from "./conversation/store.ts";
-import { conversationHooks, recordReport } from "./conversation/turn.ts";
 import { allowedChatId, importantPath, mcpEndpoint, openaiApiKey, openaiModel, telegramToken } from "./env.ts";
 import { importantTools } from "./important/tools.ts";
 import { findingsStatePath, loadFindings, scheduleFromEnv, watchVault } from "./schedule/schedule.ts";
@@ -89,7 +88,7 @@ async function createAgent(config: AgentConfig, deps: AppDeps): Promise<Agent> {
 
   try {
     chains = openConversation(chainsDbPath(config.file), config.chatId);
-    const enqueue = createQueue();
+    const queue = new SerialQueue();
     
     const tools = {
       ...await vault.tools(),
@@ -100,10 +99,10 @@ async function createAgent(config: AgentConfig, deps: AppDeps): Promise<Agent> {
     const bot = createBot(config.token, {
       allowedChatId: config.chatId,
       reply,
-      enqueue,
-      conversation: conversationHooks(chains),
+      queue,
+      conversation: chains,
     });
-    const schedule = deps.schedule ?? productionSchedule(config, vault, chains, reply, enqueue);
+    const schedule = deps.schedule ?? productionSchedule(config, vault, chains, reply, queue);
     stopSchedule = schedule(bot).stop;
     const start = deps.start ?? startPolling;
     return {
@@ -133,7 +132,7 @@ function productionSchedule(
   vault: VaultSession,
   chains: ConversationStore,
   reply: Reply,
-  enqueue: Enqueue,
+  queue: Queue,
 ): (bot: Bot) => { stop: () => Promise<void> } {
   return (bot) => watchVault({
     bot,
@@ -146,9 +145,9 @@ function productionSchedule(
     findings: () => loadFindings(config.file, vault),
     stateFile: findingsStatePath(config.file),
     reply,
-    enqueue,
+    queue,
     rememberSent: (messageId, text) => {
-      recordReport(chains, messageId, text);
+      chains.recordReport(messageId, text);
     },
   });
 }

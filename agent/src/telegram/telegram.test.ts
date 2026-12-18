@@ -66,7 +66,7 @@ test("reply quotes are bounded and preserve matching formatting entities", async
 test("a failed reply is reported safely and later messages are still handled", async () => {
   const errors: string[] = [];
   const original = console.error;
-  console.error = (...args: unknown[]) => { errors.push(args.map(String).join(" ")); };
+  console.error = (...args: unknown[]) => { errors.push(String(args[0])); };
   try {
     let attempts = 0;
     const { bot, calls, quotes, payloads } = setupBot(42, async () => {
@@ -85,7 +85,7 @@ test("a failed reply is reported safely and later messages are still handled", a
       failure !== undefined && "rich_message" in failure && isRecord(failure.rich_message) && failure.rich_message.skip_entity_detection,
       true,
     );
-    assert.deepEqual(errors, ["telegram: message failed (Error)"]);
+    assert.deepEqual(errors, ["telegram: message failed"]);
   } finally {
     console.error = original;
   }
@@ -94,7 +94,7 @@ test("a failed reply is reported safely and later messages are still handled", a
 test("reaction failures do not prevent the reply", async () => {
   const errors: string[] = [];
   const original = console.error;
-  console.error = (...args: unknown[]) => { errors.push(args.map(String).join(" ")); };
+  console.error = (...args: unknown[]) => { errors.push(String(args[0])); };
   try {
     let failReaction = true;
     const { bot, calls } = setupBot(42, async () => REPLY, (method) => {
@@ -108,7 +108,7 @@ test("reaction failures do not prevent the reply", async () => {
       { method: "sendRichMessage", chatId: 42, text: REPLY },
       { method: "setMessageReaction", chatId: 42, text: "👍" },
     ]);
-    assert.deepEqual(errors, ["telegram: reaction failed (Error)"]);
+    assert.deepEqual(errors, ["telegram: reaction failed"]);
   } finally {
     console.error = original;
   }
@@ -117,7 +117,7 @@ test("reaction failures do not prevent the reply", async () => {
 test("a Telegram reply failure is contained and later messages are handled", async () => {
   const errors: string[] = [];
   const original = console.error;
-  console.error = (...args: unknown[]) => { errors.push(args.map(String).join(" ")); };
+  console.error = (...args: unknown[]) => { errors.push(String(args[0])); };
   try {
     let failReply = true;
     const { bot, calls } = setupBot(42, async () => REPLY, (method) => {
@@ -132,7 +132,7 @@ test("a Telegram reply failure is contained and later messages are handled", asy
       FAILURE_REPLY,
       REPLY,
     ]);
-    assert.deepEqual(errors, ["telegram: message failed (Error)"]);
+    assert.deepEqual(errors, ["telegram: message failed"]);
     assert.equal(calls.some((call) => call.method === "sendMessage"), false);
   } finally {
     console.error = original;
@@ -179,7 +179,7 @@ test("a formatting rejection is resent as plain text and the next reply tries ri
 test("a non-formatting rich rejection is not resent as plain text", async () => {
   const errors: string[] = [];
   const original = console.error;
-  console.error = (...args: unknown[]) => { errors.push(args.map(String).join(" ")); };
+  console.error = (...args: unknown[]) => { errors.push(String(args[0])); };
   try {
     let rejected = false;
     const { bot, calls } = setupBot(42, async () => REPLY, (method) => {
@@ -194,16 +194,16 @@ test("a non-formatting rich rejection is not resent as plain text", async () => 
       FAILURE_REPLY,
     ]);
     assert.equal(calls.some((call) => call.method === "sendMessage"), false);
-    assert.deepEqual(errors, ["telegram: message failed (Error)"]);
+    assert.deepEqual(errors, ["telegram: message failed"]);
   } finally {
     console.error = original;
   }
 });
 
-test("an unexpected middleware error is sanitized at the update boundary", async () => {
+test("an unexpected middleware error is logged at the update boundary", async () => {
   const errors: string[] = [];
   const original = console.error;
-  console.error = (...args: unknown[]) => { errors.push(args.map(String).join(" ")); };
+  console.error = (...args: unknown[]) => { errors.push(String(args[0])); };
   try {
     const bot = createBot("123:test", {
       allowedChatId: 42,
@@ -212,7 +212,29 @@ test("an unexpected middleware error is sanitized at the update boundary", async
     });
     bot.botInfo = botInfo;
     await bot.handleUpdate(textUpdate("ignored", 7));
-    assert.deepEqual(errors, ["telegram: update failed (Error)"]);
+    assert.deepEqual(errors, ["telegram: update failed"]);
+  } finally {
+    console.error = original;
+  }
+});
+
+test("Telegram logging preserves the original error, stack, and custom fields", async () => {
+  const logged: unknown[][] = [];
+  const original = console.error;
+  console.error = (...args: unknown[]) => { logged.push(args); };
+  try {
+    const failure = Object.assign(new Error("private provider detail"), {
+      case: "rate_limit",
+      code: 429,
+    });
+    const { bot } = setupBot(42, async () => { throw failure; });
+    await bot.handleUpdate(textUpdate("hello", 42));
+
+    assert.equal(logged[0]?.[0], "telegram: message failed");
+    assert.strictEqual(logged[0]?.[1], failure);
+    assert.match(failure.stack ?? "", /private provider detail/);
+    assert.equal((logged[0]?.[1] as typeof failure).case, "rate_limit");
+    assert.equal((logged[0]?.[1] as typeof failure).code, 429);
   } finally {
     console.error = original;
   }

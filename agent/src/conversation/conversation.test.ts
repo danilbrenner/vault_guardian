@@ -10,9 +10,8 @@ import type { BotFullInfo, Update } from "grammy/types";
 
 import { DAILY_PROMPT, watchVault } from "../schedule/schedule.ts";
 import { createBot } from "../telegram/telegram.ts";
-import { createQueue } from "./queue.ts";
+import { SerialQueue } from "./queue.ts";
 import { chainsDbPath, openConversation, type ConversationStore } from "./store.ts";
-import { conversationHooks, priorMessages, recordReport } from "./turn.ts";
 
 const botInfo: BotFullInfo = {
   id: 1,
@@ -89,14 +88,6 @@ test("an unscoped database is attributed to the chat that opens it", async () =>
       received_at TEXT NOT NULL
     )
   `);
-  legacy.exec(`
-    CREATE TABLE turns (
-      message_id INTEGER PRIMARY KEY,
-      status TEXT NOT NULL,
-      draft TEXT
-    )
-  `);
-  legacy.prepare("INSERT INTO turns (message_id, status, draft) VALUES (?, ?, ?)").run(1, "pending", null);
   legacy.prepare("INSERT INTO messages (message_id, reply_to_id, role, message, received_at) VALUES (?, ?, ?, ?, ?)").run(
     1,
     null,
@@ -177,17 +168,17 @@ test("a missing parent is stored so the next reply keeps that ancestor", async (
       role: "assistant" as const,
       receivedAt: "2026-12-12T00:00:00.000Z",
     };
-    assert.deepEqual(priorMessages(store, parent), [{
+    assert.deepEqual(store.priorMessages(parent), [{
       role: "assistant",
       content: parent.text,
     }]);
     store.insert(row(8, 99, "user", "make this one important"));
     assert.deepEqual(store.chain(8).map((item) => item.messageId), [99, 8]);
-    assert.deepEqual(priorMessages(store, { ...parent, text: "" }), [{
+    assert.deepEqual(store.priorMessages({ ...parent, text: "" }), [{
       role: "assistant",
       content: parent.text,
     }]);
-    assert.deepEqual(priorMessages(store, null), []);
+    assert.deepEqual(store.priorMessages(null), []);
   } finally {
     store.close();
     await cleanup();
@@ -195,10 +186,9 @@ test("a missing parent is stored so the next reply keeps that ancestor", async (
 });
 
 test("a replayed update resumes a stored turn instead of sending a failure reply", async () => {
-  const { store, cleanup } = await tempStore();
+  const { store, cleanup } = await tempStore(() => "2026-12-12T00:00:00.000Z");
   try {
-    const hooks = conversationHooks(store, () => "2026-12-12T00:00:00.000Z");
-    hooks.begin({
+    store.begin({
       messageId: 12,
       text: "what is weak?",
       receivedAt: "2026-12-12T00:00:00.000Z",
@@ -211,7 +201,7 @@ test("a replayed update resumes a stored turn instead of sending a failure reply
         calls += 1;
         return "GitHub is weak.";
       },
-      conversation: hooks,
+      conversation: store,
     });
     bot.botInfo = botInfo;
     const sent: string[] = [];
@@ -242,9 +232,8 @@ test("a replayed update resumes a stored turn instead of sending a failure reply
 });
 
 test("a completed turn is not repeated and a stored reply is sent without another model call", async () => {
-  const { store, cleanup } = await tempStore();
+  const { store, cleanup } = await tempStore(() => "2026-12-12T00:00:00.000Z");
   try {
-    const hooks = conversationHooks(store, () => "2026-12-12T00:00:00.000Z");
     let calls = 0;
     const bot = createBot("123:test", {
       allowedChatId: 42,
@@ -252,7 +241,7 @@ test("a completed turn is not repeated and a stored reply is sent without anothe
         calls += 1;
         return "from the model";
       },
-      conversation: hooks,
+      conversation: store,
     });
     bot.botInfo = botInfo;
     const sent: string[] = [];
@@ -271,13 +260,13 @@ test("a completed turn is not repeated and a stored reply is sent without anothe
         result: { message_id: 13, date: 1, chat: { id: 42, type: "private", first_name: "Danil" } },
       } as never;
     });
-    hooks.begin({
+    store.begin({
       messageId: 12,
       text: "what is weak?",
       receivedAt: "2026-12-12T00:00:00.000Z",
       replyTo: null,
     });
-    hooks.stage(12, "already answered");
+    store.stage(12, "already answered");
     await bot.handleUpdate(textUpdate("what is weak?", 12));
     await bot.handleUpdate(textUpdate("what is weak?", 12));
     assert.equal(calls, 0);
@@ -295,7 +284,7 @@ test("a failed send keeps the user row and does not store the reply or the failu
     const bot = createBot("123:test", {
       allowedChatId: 42,
       reply: async () => "GitHub (d***l@gmail.com) is weak.",
-      conversation: conversationHooks(store),
+      conversation: store,
     });
     bot.botInfo = botInfo;
     bot.api.config.use(async (_prev, method) => {
@@ -321,7 +310,7 @@ test("a rejected generation keeps the user row and does not store the failure se
       reply: async () => {
         throw new Error("provider rejected the path");
       },
-      conversation: conversationHooks(store),
+      conversation: store,
     });
     bot.botInfo = botInfo;
     bot.api.config.use(async () => ({ ok: true, result: true }) as never);
@@ -347,7 +336,7 @@ test("a reply passes the stored chain and not the other fork", async () => {
         seen.push({ text, prior });
         return "I added Gmail (a***@gmail.com) to important";
       },
-      conversation: conversationHooks(store, () => "2026-12-12T00:00:00.000Z"),
+      conversation: store,
     });
     bot.botInfo = botInfo;
     bot.api.config.use(async () => ({
@@ -386,7 +375,7 @@ test("a direct command is stored so a later reply keeps that path", async () => 
         seen.push({ text, prior });
         return text === "/help" ? "help text" : "continued";
       },
-      conversation: conversationHooks(store, () => "2026-12-12T00:00:00.000Z"),
+      conversation: store,
     });
     bot.botInfo = botInfo;
     let sentId = 3;
@@ -428,7 +417,7 @@ test("a reply to a rich message uses its text when text and caption are absent",
         seen.push({ text, prior });
         return "continued";
       },
-      conversation: conversationHooks(store),
+      conversation: store,
     });
     bot.botInfo = botInfo;
     bot.api.config.use(async () => ({
@@ -471,7 +460,7 @@ test("a sent report is stored without its prompt or a parent", async () => {
         return "1. GitHub (d***l@gmail.com) is weak.";
       },
       rememberSent: (messageId, text) => {
-        recordReport(store, messageId, text, "2026-12-12T08:00:00.000Z");
+        store.recordReport(messageId, text, "2026-12-12T08:00:00.000Z");
       },
       schedule: (expression, run) => {
         if (expression === "0 8 * * 1") weeklyRun = run;
@@ -497,7 +486,7 @@ test("a sent report is stored without its prompt or a parent", async () => {
 });
 
 test("the next turn waits, including a scheduled report", async () => {
-  const enqueue = createQueue();
+  const queue = new SerialQueue();
   let release: (() => void) | undefined;
   const gate = new Promise<void>((resolve) => {
     release = resolve;
@@ -523,7 +512,7 @@ test("the next turn waits, including a scheduled report", async () => {
       await gate;
       return "report";
     },
-    enqueue,
+    queue,
     schedule: (expression, run) => {
       if (expression === "0 8 * * 1") weeklyRun = run;
       return { stop: () => {} };
@@ -531,7 +520,7 @@ test("the next turn waits, including a scheduled report", async () => {
   });
   const weekly = weeklyRun?.();
   await waitFor(() => weeklyStarted);
-  const user = enqueue(async () => {
+  const user = queue.enqueue(async () => {
     userStarted = true;
   });
   await delay(20);
@@ -613,9 +602,11 @@ function replyUpdate(messageId: number, replyToId: number, text: string): Update
   } as Update;
 }
 
-async function tempStore(): Promise<{ store: ConversationStore; cleanup: () => Promise<void> }> {
+async function tempStore(
+  now?: () => string,
+): Promise<{ store: ConversationStore; cleanup: () => Promise<void> }> {
   const dir = await mkdtemp(path.join(tmpdir(), "vault-guardian-chains-"));
-  const store = openConversation(path.join(dir, "vault-guardian.db"), 42);
+  const store = openConversation(path.join(dir, "vault-guardian.db"), 42, now);
   return {
     store,
     cleanup: () => rm(dir, { recursive: true, force: true }),

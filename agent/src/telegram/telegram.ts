@@ -5,8 +5,8 @@ import { Bot, GrammyError, type Context } from "grammy";
 import type { BotCommand, Message, MessageEntity, ReplyParameters } from "grammy/types";
 
 import type { ChatMessage } from "../agent/reply.ts";
-import type { Enqueue } from "../conversation/queue.ts";
-import type { ConversationHooks, IncomingTurn } from "../conversation/turn.ts";
+import type { Queue } from "../conversation/queue.ts";
+import type { ConversationStore, IncomingMessage } from "../conversation/store.ts";
 import { allowOnly, type DropLog } from "./allowlist.ts";
 import { registerCommands } from "./commands.ts";
 
@@ -48,8 +48,8 @@ export function createBot(
     allowedChatId: number;
     log?: DropLog;
     reply: Reply;
-    enqueue?: Enqueue;
-    conversation?: ConversationHooks;
+    queue?: Queue;
+    conversation?: ConversationStore;
   },
 ): Bot {
   const bot = new Bot(token);
@@ -64,7 +64,7 @@ export function createBot(
   bot.use(allowOnly(options.allowedChatId, options.log));
   bot.on("message:text", async (ctx) => {
     const run = () => handleText(ctx, options);
-    if (options.enqueue) await options.enqueue(run);
+    if (options.queue) await options.queue.enqueue(run);
     else await run();
   });
   return bot;
@@ -95,7 +95,7 @@ async function handleText(
   ctx: Context,
   options: {
     reply: Reply;
-    conversation?: ConversationHooks;
+    conversation?: ConversationStore;
   },
 ): Promise<void> {
   const message = ctx.message;
@@ -104,42 +104,49 @@ async function handleText(
     message_id: message.message_id,
     ...boundedQuote(message.text, message.entities),
   };
+  let replySent = false;
+
   try {
     const started = options.conversation
-      ? options.conversation.begin(incomingTurn(message, message.text))
+      ? options.conversation.begin(incomingMessage(message, message.text))
       : undefined;
+
     if (started?.status === "done") return;
+
     await reactSafely(ctx, "👀");
+
     const reply = started?.status === "ready"
       ? started.reply
       : await options.reply(message.text, started?.status === "pending" ? started.prior : undefined);
+
     if (started?.status === "pending") options.conversation?.stage(message.message_id, reply);
+
     const sentId = await sendFormatted(ctx.api, message.chat.id, reply, { reply_parameters: replyParameters });
+    replySent = true;
+
     if (options.conversation) {
-      try {
-        if (sentId === undefined) throw new Error("telegram send did not return a message id");
-        options.conversation.commit({
-          messageId: sentId,
-          text: reply,
-          replyToId: message.message_id,
-        });
-      } catch (err) {
-        logTelegramError("conversation", err);
-      }
+      if (sentId === undefined) throw new Error("telegram send did not return a message id");
+      options.conversation.commit({
+        messageId: sentId,
+        text: reply,
+        replyToId: message.message_id,
+      });
     }
+
+    await reactSafely(ctx, "👍");
   } catch (err) {
     logTelegramError("message", err);
-    try {
-      await sendFormatted(ctx.api, ctx.message.chat.id, FAILURE_REPLY, { reply_parameters: replyParameters });
-    } catch (replyErr) {
-      logTelegramError("failure reply", replyErr);
+    if (!replySent) {
+      try {
+        await sendFormatted(ctx.api, ctx.message.chat.id, FAILURE_REPLY, { reply_parameters: replyParameters });
+      } catch (replyErr) {
+        logTelegramError("failure reply", replyErr);
+      }
     }
-    return;
   }
-  await reactSafely(ctx, "👍");
 }
 
-function incomingTurn(message: Message, text: string): IncomingTurn {
+function incomingMessage(message: Message, text: string): IncomingMessage {
   const parent = message.reply_to_message;
   const parentText = parent ? visibleText(parent) : "";
   const fromBot = parent !== undefined && "from" in parent && parent.from?.is_bot === true;
@@ -149,11 +156,11 @@ function incomingTurn(message: Message, text: string): IncomingTurn {
     receivedAt: new Date(message.date * 1000).toISOString(),
     replyTo: parent
       ? {
-          messageId: parent.message_id,
-          text: parentText,
-          role: fromBot ? "assistant" : "user",
-          receivedAt: new Date(parent.date * 1000).toISOString(),
-        }
+        messageId: parent.message_id,
+        text: parentText,
+        role: fromBot ? "assistant" : "user",
+        receivedAt: new Date(parent.date * 1000).toISOString(),
+      }
       : null,
   };
 }
@@ -193,8 +200,7 @@ async function reactSafely(ctx: Context, emoji: "👀" | "👍"): Promise<void> 
 }
 
 function logTelegramError(scope: string, err: unknown): void {
-  const kind = err instanceof Error ? "Error" : "UnknownError";
-  console.error(`telegram: ${scope} failed (${kind})`);
+  console.error(`telegram: ${scope} failed`, err);
 }
 
 function boundedQuote(
