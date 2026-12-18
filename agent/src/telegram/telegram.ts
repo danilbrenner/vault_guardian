@@ -2,12 +2,15 @@
 // Do not call the Telegram HTTP API from this process, and do not add another client.
 
 import { Bot, GrammyError, type Context } from "grammy";
-import type { BotCommand, MessageEntity, ReplyParameters } from "grammy/types";
+import type { BotCommand, Message, MessageEntity, ReplyParameters } from "grammy/types";
 
+import type { ChatMessage } from "../agent/reply.ts";
+import type { Queue } from "../conversation/queue.ts";
+import type { ConversationStore, IncomingMessage } from "../conversation/store.ts";
 import { allowOnly, type DropLog } from "./allowlist.ts";
 import { registerCommands } from "./commands.ts";
 
-export type Reply = (text: string) => Promise<string>;
+export type Reply = (text: string, prior?: ChatMessage[]) => Promise<string>;
 
 export type OutgoingOptions = {
   reply_parameters?: ReplyParameters;
@@ -41,7 +44,13 @@ const QUOTE_ENTITY_TYPES = new Set<MessageEntity["type"]>([
 
 export function createBot(
   token: string,
-  options: { allowedChatId: number; log?: DropLog; reply: Reply },
+  options: {
+    allowedChatId: number;
+    log?: DropLog;
+    reply: Reply;
+    queue?: Queue;
+    conversation?: ConversationStore;
+  },
 ): Bot {
   const bot = new Bot(token);
   bot.catch(({ error }) => logTelegramError("update", error));
@@ -54,24 +63,9 @@ export function createBot(
   });
   bot.use(allowOnly(options.allowedChatId, options.log));
   bot.on("message:text", async (ctx) => {
-    await reactSafely(ctx, "👀");
-    const replyParameters: ReplyParameters = {
-      message_id: ctx.message.message_id,
-      ...boundedQuote(ctx.message.text, ctx.message.entities),
-    };
-    try {
-      const reply = await options.reply(ctx.message.text);
-      await sendFormatted(ctx.api, ctx.message.chat.id, reply, { reply_parameters: replyParameters });
-    } catch (err) {
-      logTelegramError("message", err);
-      try {
-        await sendFormatted(ctx.api, ctx.message.chat.id, FAILURE_REPLY, { reply_parameters: replyParameters });
-      } catch (replyErr) {
-        logTelegramError("failure reply", replyErr);
-      }
-      return;
-    }
-    await reactSafely(ctx, "👍");
+    const run = () => handleText(ctx, options);
+    if (options.queue) await options.queue.enqueue(run);
+    else await run();
   });
   return bot;
 }
@@ -81,13 +75,112 @@ export async function sendFormatted(
   chatId: number,
   text: string,
   other?: OutgoingOptions,
-): Promise<void> {
+): Promise<number | undefined> {
   try {
-    await api.sendRichMessage(chatId, { markdown: text, skip_entity_detection: true }, other);
+    return sentMessageId(await api.sendRichMessage(chatId, { markdown: text, skip_entity_detection: true }, other));
   } catch (err) {
     if (!isFormattingRejection(err)) throw err;
-    await api.sendMessage(chatId, text, other);
+    return sentMessageId(await api.sendMessage(chatId, text, other));
   }
+}
+
+export function sentMessageId(sent: unknown): number | undefined {
+  if (typeof sent !== "object" || sent === null || !("message_id" in sent)) return undefined;
+  const id = sent.message_id;
+  if (typeof id !== "number" || !Number.isInteger(id) || id <= 0) return undefined;
+  return id;
+}
+
+async function handleText(
+  ctx: Context,
+  options: {
+    reply: Reply;
+    conversation?: ConversationStore;
+  },
+): Promise<void> {
+  const message = ctx.message;
+  if (!message || !("text" in message) || typeof message.text !== "string") return;
+  const replyParameters: ReplyParameters = {
+    message_id: message.message_id,
+    ...boundedQuote(message.text, message.entities),
+  };
+  let replySent = false;
+
+  try {
+    const started = options.conversation
+      ? options.conversation.begin(incomingMessage(message, message.text))
+      : undefined;
+
+    if (started?.status === "done") return;
+
+    await reactSafely(ctx, "👀");
+
+    const reply = started?.status === "ready"
+      ? started.reply
+      : await options.reply(message.text, started?.status === "pending" ? started.prior : undefined);
+
+    if (started?.status === "pending") options.conversation?.stage(message.message_id, reply);
+
+    const sentId = await sendFormatted(ctx.api, message.chat.id, reply, { reply_parameters: replyParameters });
+    replySent = true;
+
+    if (options.conversation) {
+      if (sentId === undefined) throw new Error("telegram send did not return a message id");
+      options.conversation.commit({
+        messageId: sentId,
+        text: reply,
+        replyToId: message.message_id,
+      });
+    }
+
+    await reactSafely(ctx, "👍");
+  } catch (err) {
+    logTelegramError("message", err);
+    if (!replySent) {
+      try {
+        await sendFormatted(ctx.api, ctx.message.chat.id, FAILURE_REPLY, { reply_parameters: replyParameters });
+      } catch (replyErr) {
+        logTelegramError("failure reply", replyErr);
+      }
+    }
+  }
+}
+
+function incomingMessage(message: Message, text: string): IncomingMessage {
+  const parent = message.reply_to_message;
+  const parentText = parent ? visibleText(parent) : "";
+  const fromBot = parent !== undefined && "from" in parent && parent.from?.is_bot === true;
+  return {
+    messageId: message.message_id,
+    text,
+    receivedAt: new Date(message.date * 1000).toISOString(),
+    replyTo: parent
+      ? {
+        messageId: parent.message_id,
+        text: parentText,
+        role: fromBot ? "assistant" : "user",
+        receivedAt: new Date(parent.date * 1000).toISOString(),
+      }
+      : null,
+  };
+}
+
+function visibleText(message: Message): string {
+  if ("text" in message && typeof message.text === "string") return message.text;
+  if ("caption" in message && typeof message.caption === "string") return message.caption;
+  if ("rich_message" in message) return richPlainText(message.rich_message);
+  return "";
+}
+
+function richPlainText(value: unknown): string {
+  if (typeof value === "string") return value;
+  if (Array.isArray(value)) return value.map(richPlainText).join("");
+  if (typeof value !== "object" || value === null) return "";
+  if ("blocks" in value && Array.isArray(value.blocks)) {
+    return value.blocks.map(richPlainText).filter((part) => part !== "").join("\n");
+  }
+  if ("text" in value) return richPlainText(value.text);
+  return "";
 }
 
 function isFormattingRejection(err: unknown): err is GrammyError {
@@ -107,8 +200,7 @@ async function reactSafely(ctx: Context, emoji: "👀" | "👍"): Promise<void> 
 }
 
 function logTelegramError(scope: string, err: unknown): void {
-  const kind = err instanceof Error ? "Error" : "UnknownError";
-  console.error(`telegram: ${scope} failed (${kind})`);
+  console.error(`telegram: ${scope} failed`, err);
 }
 
 function boundedQuote(

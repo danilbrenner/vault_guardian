@@ -85,6 +85,8 @@ build/Release
 # Agent memory. Not source.
 important.csv
 *.findings
+vault-guardian.db
+vault-guardian.db-*
 
 # Environment files
 .env
@@ -106,3 +108,4 @@ important.csv
 *.iws
 *.code-workspace
 .notes/
+.DS_Store

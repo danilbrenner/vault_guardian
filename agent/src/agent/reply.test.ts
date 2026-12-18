@@ -50,7 +50,9 @@ test("an allowed message is one completed generation and the reply is sent to th
   const { calls } = await deliver(textUpdate("what should I change?", 42), 42, reply);
 
   assert.equal(requests.length, 1);
-  assert.equal(requests[0]?.prompt, "what should I change?");
+  assert.deepEqual(requests[0]?.messages, [
+    { role: "user", content: "what should I change?" },
+  ]);
   assert.equal(requests[0]?.instructions, systemPrompt());
   assert.deepEqual(requests[0]?.telemetry, {
     recordInputs: false,
@@ -90,9 +92,35 @@ test("vault tools are passed into the completed generation", async () => {
   });
   assert.equal(text, "synced");
   assert.equal(requests.length, 1);
-  assert.equal(requests[0]?.prompt, "/sync");
+  assert.deepEqual(requests[0]?.messages, [
+    { role: "user", content: "/sync" },
+  ]);
   assert.equal(requests[0]?.tools, tools);
   assert.ok(requests[0]?.stopWhen);
+});
+
+test("prior turns are messages and the latest user message is the only request", async () => {
+  const requests: ReplyRequest[] = [];
+  await completeReply("make second one important", {
+    apiKey: "sk-test",
+    model: "gpt-test",
+    prior: [
+      { role: "user", content: "List gmail logins" },
+      { role: "assistant", content: "Gmail (a***@gmail.com), Work (b***@gmail.com)" },
+    ],
+    languageModel: () => ({}) as LanguageModel,
+    generate: async (input) => {
+      requests.push(input);
+      return { text: "added" };
+    },
+  });
+  assert.deepEqual(requests[0]?.messages, [
+    { role: "user", content: "List gmail logins" },
+    { role: "assistant", content: "Gmail (a***@gmail.com), Work (b***@gmail.com)" },
+    { role: "user", content: "make second one important" },
+  ]);
+  assert.equal(requests[0]?.instructions, systemPrompt());
+  assert.equal("prompt" in (requests[0] ?? {}), false);
 });
 
 test("an empty completion is not sent", async () => {

@@ -23,7 +23,7 @@ A group or channel has its own id, usually a negative number. Your user id will 
 
 The bot does not start without `ALLOWED_CHAT_ID`. After it is running, a message from any other chat is ignored and that chat id is logged.
 
-Each message in that chat gets one completed reply. The bot does not stream. Set `OPENAI_API_KEY` and `OPENAI_MODEL` in `agent/.env`. Copy `agent/.env.example` to `agent/.env`. The process does not start if either value is missing. It never asks for a password.
+Each message in that chat gets one completed reply. The bot does not stream. A reply continues that chain, and the model sees the whole path. A message that is not a reply has no prior context. Chains are stored in `vault-guardian.db` next to the important-item CSV and survive a restart. Set `OPENAI_API_KEY` and `OPENAI_MODEL` in `agent/.env`. Copy `agent/.env.example` to `agent/.env`. The process does not start if either value is missing. It never asks for a password.
 
 `/help`, `/start`, `/sync`, and `/status` are answered without a model call. There is still no separate command handler. `/report`, `/important`, `/forget`, and other text go to the model.
 

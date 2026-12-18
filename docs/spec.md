@@ -216,6 +216,8 @@ string,optional string
 - Password strength below Strong is a finding; there is no per-item override.
 - The agent always reports problems for important items (no “already told you” suppression).
 - User can remove an item from the important list.
+- Reply context follows the Telegram reply path, not the calendar day. A bare message has no prior context. A reply sees the whole path. A rich-message parent with no text or caption still contributes its rich text. A parent Telegram included but we did not store is saved, so the next reply still sees it. Replying to an earlier message forks; the other branch is not included. The path is the visible transcript only: no tool results and no item ids. A login is named by vault name and masked username, and a later turn looks that name up again.
+- The path is stored in `vault-guardian.db` in the directory of `IMPORTANT_PATH`. That file and directory are readable only by this user. One row is one message. Message ids are unique per chat, so the stored key is the chat id and the message id. Changing `ALLOWED_CHAT_ID` does not reuse or reveal the previous chat. The chain is the walk of `reply_to_id`. A user row is stored before the model call. The reply text is stored before send. An assistant row is stored only after Telegram accepts the send. A redelivered update resumes from the stored turn and does not repeat a completed reply. A sent daily or weekly report is an assistant row with no parent; the prompt that produced it is not stored. A silent daily check stores nothing. This chat runs one generation at a time, including scheduled reports.
 
 ### 4.3 Telegram Commands
 
@@ -228,7 +230,7 @@ string,optional string
 | `/forget`        | Remove one or more items from important          |
 | Free-form text   | Natural language questions about the vault       |
 
-`/help`, `/start`, `/sync`, and `/status` are answered without a model call. `/start` is the same text as `/help`. `/sync` is one `force_sync`. `/status` is one `cache_status` and does not sync. There is still no grammY command handler. `/report`, `/important`, `/forget`, and free-form text still go to the model. The weekly run still sends `/report` through that path.
+`/help`, `/start`, `/sync`, and `/status` are answered without a model call, and those turns are stored so a reply to one sees that path. `/start` is the same text as `/help`. `/sync` is one `force_sync`. `/status` is one `cache_status` and does not sync. There is still no grammY command handler. `/report`, `/important`, `/forget`, and free-form text still go to the model. The weekly run still sends `/report` through that path.
 
 ### 4.4 Report Format
 
@@ -265,6 +267,7 @@ Important: 8
 
 - Daily: lightweight check (can be silent if no new critical problems)
 - Weekly: full `/report` pushed to Telegram
+- Shutdown stops new runs and waits for an active scheduled run before closing the database and the vault
 
 ### 4.6 Stack
 
@@ -281,7 +284,7 @@ Breach checks against the HIBP range API are not part of v1.
 - `list_items` gains a `pwned` filter (`pwned_count > 0`).
 - A pwned important item is `change immediately`. Weak remains `change`.
 
-Conversation context follows a reply chain, and the model sees the whole path. Chains persist with no expiry. A sliding window, summarization, and dropping old chains by age are later optimizations, not part of that version.
+A sliding window, summarization, and dropping old reply chains by age are later optimizations. Important items and findings move into `vault-guardian.db` later; this version keeps the CSV and the findings sidecar.
 
 ## 6. Out of Scope for v1
 

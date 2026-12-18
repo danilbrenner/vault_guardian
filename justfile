@@ -1,3 +1,8 @@
+
+# List commands.
+default:
+    @just --list
+
 # Run the MCP server over Streamable HTTP at http://localhost:8080/mcp.
 # Source mcp/.env in this shell so BW_DATA_DIR is set before the process starts.
 run-mcp:

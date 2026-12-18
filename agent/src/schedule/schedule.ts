@@ -8,6 +8,7 @@ import cron, { type ScheduledTask } from "node-cron";
 import { ConfigError, dailyCron, weeklyCron } from "../env.ts";
 import { criticalFindings, findingFingerprint, type Finding } from "../important/findings.ts";
 import { listImportant } from "../important/store.ts";
+import type { Queue } from "../conversation/queue.ts";
 import { sendFormatted, type FormattedApi } from "../telegram/telegram.ts";
 import type { Login } from "../vault/items.ts";
 
@@ -92,13 +93,22 @@ export function watchVault(options: {
   stateFile: string;
   reply: (text: string) => Promise<string>;
   schedule?: CronScheduler;
-}): { stop: () => void } {
-  const send = (text: string) => sendFormatted(options.bot.api, options.chatId, text);
+  queue?: Queue;
+  rememberSent?: (messageId: number, text: string) => void;
+}): { stop: () => Promise<void> } {
+  const gate = <T>(run: () => Promise<T>): Promise<T> =>
+    options.queue ? options.queue.enqueue(run) : run();
+  const send = async (text: string): Promise<void> => {
+    const sentId = await sendFormatted(options.bot.api, options.chatId, text);
+    if (!options.rememberSent) return;
+    if (sentId === undefined) throw new Error("telegram send did not return a message id");
+    options.rememberSent(sentId, text);
+  };
   return startScheduler({
     schedule: options.schedule,
     daily: options.daily,
     weekly: options.weekly,
-    runDaily: async () => {
+    runDaily: () => gate(async () => {
       await options.refresh();
       await runDaily({
         findings: options.findings,
@@ -107,11 +117,11 @@ export function watchVault(options: {
         reply: options.reply,
         send,
       });
-    },
-    runWeekly: async () => {
+    }),
+    runWeekly: () => gate(async () => {
       await options.refresh();
       await runWeekly({ reply: options.reply, send });
-    },
+    }),
   });
 }
 
@@ -122,7 +132,7 @@ export function startScheduler(options: {
   runDaily: () => Promise<void>;
   runWeekly: () => Promise<void>;
   onError?: (err: unknown) => void;
-}): { stop: () => void } {
+}): { stop: () => Promise<void> } {
   const schedule = options.schedule ?? scheduleCron;
   const onError = options.onError ?? logSchedulerError;
   let pending = Promise.resolve();
@@ -135,8 +145,9 @@ export function startScheduler(options: {
     schedule(options.weekly, () => enqueue(options.runWeekly)),
   ];
   return {
-    stop: () => {
-      for (const task of tasks) void task.stop();
+    stop: async () => {
+      await Promise.all(tasks.map((task) => Promise.resolve(task.stop()).then(() => undefined, () => undefined)));
+      await pending;
     },
   };
 }
