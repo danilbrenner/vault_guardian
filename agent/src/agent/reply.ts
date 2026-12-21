@@ -6,11 +6,12 @@
 import { generateText, stepCountIs, type LanguageModel, type StopCondition, type ToolSet } from "ai";
 import { createOpenAI } from "@ai-sdk/openai";
 
-import { systemPrompt } from "./prompt.ts";
-import { withAgentSpan } from "../telemetry.ts";
+import {
+  defaultPromptLoader,
+  type PromptLoader,
+} from "../prompts/prompt.ts";
+import { withAgentSpan, withPromptObservation } from "../telemetry.ts";
 import type { CacheStatus, SyncResult } from "../vault/cache.ts";
-
-const INSTRUCTIONS = systemPrompt();
 
 export type ReplyModel = (apiKey: string, modelId: string) => LanguageModel;
 
@@ -67,6 +68,7 @@ export async function reply(
     generate?: ReplyGenerate;
     languageModel?: ReplyModel;
     tools?: ToolSet;
+    prompts?: PromptLoader;
     prior?: ChatMessage[];
   },
 ): Promise<string> {
@@ -109,15 +111,17 @@ export async function completeReply(
     generate?: ReplyGenerate;
     languageModel?: ReplyModel;
     tools?: ToolSet;
+    prompts?: PromptLoader;
     prior?: ChatMessage[];
   },
 ): Promise<string> {
   return withAgentSpan("agent.reply", async () => {
+    const prompt = await (options.prompts ?? defaultPromptLoader).loadSystemPrompt();
     const languageModel = options.languageModel ?? openAILanguageModel;
     const request: ReplyRequest = {
       model: languageModel(options.apiKey, options.model),
       messages: [...(options.prior ?? []), { role: "user", content: message }],
-      instructions: INSTRUCTIONS,
+      instructions: prompt.text,
       telemetry: {
         recordInputs: true,
         recordOutputs: true,
@@ -127,9 +131,13 @@ export async function completeReply(
       request.tools = options.tools;
       request.stopWhen = stepCountIs(MAX_TOOL_STEPS);
     }
-    const result = options.generate
-      ? await options.generate(request)
-      : await generateText(request);
+    const generate = () => options.generate
+      ? options.generate(request)
+      : generateText(request);
+    const result = await withPromptObservation(
+      prompt.version === null ? undefined : { name: prompt.promptName, version: prompt.version },
+      generate,
+    );
     const text = result.text.trim();
     if (text === "") {
       throw new Error("model returned an empty reply");

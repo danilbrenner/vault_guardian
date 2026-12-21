@@ -1,14 +1,24 @@
 // OpenTelemetry setup and static-name application spans. AI SDK exception
 // details are scrubbed at the OTLP export boundary.
 
-import { diag, SpanStatusCode, trace, type Span } from "@opentelemetry/api";
+import {
+  context,
+  createContextKey,
+  diag,
+  SpanStatusCode,
+  trace,
+  type Span,
+} from "@opentelemetry/api";
 import { OTLPTraceExporter } from "@opentelemetry/exporter-trace-otlp-http";
 import { NodeSDK } from "@opentelemetry/sdk-node";
 import { BatchSpanProcessor, type ReadableSpan } from "@opentelemetry/sdk-trace";
-import { OpenTelemetry } from "@ai-sdk/otel";
+import { OpenTelemetry, type EnrichSpan } from "@ai-sdk/otel";
 import { registerTelemetry } from "ai";
 
 export type AgentSpanName = "agent.reply";
+export type PromptObservation = { name: string; version: number };
+
+const promptObservationKey = createContextKey("vault-guardian.langfuse-prompt-observation");
 
 export function startAgentTelemetry(env: NodeJS.ProcessEnv = process.env): NodeSDK {
   diag.disable();
@@ -23,10 +33,50 @@ export function startAgentTelemetry(env: NodeJS.ProcessEnv = process.env): NodeS
     spanProcessors,
   });
   sdk.start();
-  registerTelemetry(new OpenTelemetry({
-    agentSpanName: () => "agent.generate",
-  }));
+  registerTelemetry(createAgentOpenTelemetry());
   return sdk;
+}
+
+export function createAgentOpenTelemetry(): OpenTelemetry {
+  return new OpenTelemetry({
+    agentSpanName: () => "agent.generate",
+    enrichSpan: enrichPromptSpan,
+  });
+}
+
+export function withPromptObservation<T>(
+  prompt: PromptObservation | undefined,
+  operation: () => T,
+): T {
+  const active = context.active();
+  const enriched = prompt
+    ? active.setValue(promptObservationKey, prompt)
+    : active.deleteValue(promptObservationKey);
+  return context.with(enriched, operation);
+}
+
+function enrichPromptSpan({
+  spanType,
+  operationId,
+}: Parameters<EnrichSpan>[0]): ReturnType<EnrichSpan> {
+  if (spanType !== "operation" || operationId !== "ai.generateText") return undefined;
+  const prompt: unknown = context.active().getValue(promptObservationKey);
+  if (!isPromptObservation(prompt)) return undefined;
+  return {
+    "langfuse.observation.type": "generation",
+    "langfuse.observation.prompt.name": prompt.name,
+    "langfuse.observation.prompt.version": prompt.version,
+  };
+}
+
+function isPromptObservation(value: unknown): value is PromptObservation {
+  return typeof value === "object"
+    && value !== null
+    && "name" in value
+    && typeof value.name === "string"
+    && "version" in value
+    && Number.isSafeInteger(value.version)
+    && (value.version as number) > 0;
 }
 
 class ContentSafeOTLPTraceExporter extends OTLPTraceExporter {
