@@ -5,6 +5,8 @@ import type { ToolSet } from "ai";
 import type { Bot } from "grammy";
 
 import { reply as replyTo, type ReplyGenerate, type ReplyModel } from "./agent/reply.ts";
+import { createPromptClient, type PromptLoader } from "./prompts/prompt.ts";
+import { reportTools } from "./prompts/report-tool.ts";
 import { SerialQueue, type Queue } from "./conversation/queue.ts";
 import { chainsDbPath, openConversation, type ConversationStore } from "./conversation/store.ts";
 import { allowedChatId, importantPath, mcpEndpoint, openaiApiKey, openaiModel, telegramToken } from "./env.ts";
@@ -42,7 +44,13 @@ export async function main(
   env: NodeJS.ProcessEnv = process.env,
   deps: AppDeps = {},
 ): Promise<void> {
-  const agent = await createAgent(readConfig(env), deps);
+  const config = readConfig(env);
+  const prompts = createPromptClient({
+    baseUrl: env.LANGFUSE_BASE_URL,
+    publicKey: env.LANGFUSE_PUBLIC_KEY,
+    secretKey: env.LANGFUSE_SECRET_KEY,
+  });
+  const agent = await createAgent(config, deps, prompts);
   try {
     await agent.start(deps.shutdownSignal);
   } finally {
@@ -70,7 +78,11 @@ function readConfig(env: NodeJS.ProcessEnv): AgentConfig {
   };
 }
 
-async function createAgent(config: AgentConfig, deps: AppDeps): Promise<Agent> {
+async function createAgent(
+  config: AgentConfig,
+  deps: AppDeps,
+  prompts: PromptLoader,
+): Promise<Agent> {
   const connect = deps.connect ?? connectVault;
   
   const vault = await connect(config.endpoint);
@@ -93,9 +105,10 @@ async function createAgent(config: AgentConfig, deps: AppDeps): Promise<Agent> {
     const tools = {
       ...await vault.tools(),
       ...importantTools(config.file, vault),
+      ...reportTools(prompts),
     };
     
-    const reply = bindReply(config, vault, deps, tools);
+    const reply = bindReply(config, vault, deps, tools, prompts);
     const bot = createBot(config.token, {
       allowedChatId: config.chatId,
       reply,
@@ -115,12 +128,19 @@ async function createAgent(config: AgentConfig, deps: AppDeps): Promise<Agent> {
   }
 }
 
-function bindReply(config: AgentConfig, vault: VaultSession, deps: AppDeps, tools: ToolSet): Reply {
+function bindReply(
+  config: AgentConfig,
+  vault: VaultSession,
+  deps: AppDeps,
+  tools: ToolSet,
+  prompts: PromptLoader,
+): Reply {
   return (text, prior) => replyTo(text, {
     vault,
     apiKey: config.apiKey,
     model: config.model,
     tools,
+    prompts,
     prior,
     generate: deps.generate,
     languageModel: deps.languageModel,

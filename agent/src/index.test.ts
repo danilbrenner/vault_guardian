@@ -252,6 +252,7 @@ test("entrypoint exposes vault tools and does not add a command handler", async 
   assert.equal(requests.length, 1);
   assert.deepEqual(requests[0]?.messages, [{ role: "user", content: "/report" }]);
   assert.equal(requests[0]?.tools?.cache_status, tools.cache_status);
+  assert.equal(typeof requests[0]?.tools?.get_report_prompt?.execute, "function");
   assert.equal(closed, true);
 });
 

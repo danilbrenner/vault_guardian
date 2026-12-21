@@ -5,7 +5,7 @@ import { trace } from "@opentelemetry/api";
 import { NodeSDK } from "@opentelemetry/sdk-node";
 import { InMemorySpanExporter, SimpleSpanProcessor } from "@opentelemetry/sdk-trace";
 
-import { recordMCPCommunicationFailure, withAgentSpan } from "./telemetry.ts";
+import { recordMCPCommunicationFailure, sanitizeAIReadableSpan, withAgentSpan } from "./telemetry.ts";
 
 test("agent spans use static names and contain no secret-bearing attributes", async () => {
   const exporter = new InMemorySpanExporter();
@@ -80,6 +80,53 @@ test("an MCP communication failure span has a static name and no content", async
     assert.equal(errors[0]?.includes(spans[0]?.spanContext().traceId ?? "missing"), true);
   } finally {
     console.error = original;
+    await sdk.shutdown();
+    trace.disable();
+  }
+});
+
+test("the OTLP sanitizer strips AI exception text while preserving span data", async () => {
+  const exporter = new InMemorySpanExporter();
+  const sdk = new NodeSDK({
+    autoDetectResources: false,
+    resourceDetectors: [],
+    serviceName: "vault-guardian-agent-test",
+    spanProcessors: [new SimpleSpanProcessor({ exporter })],
+  });
+  trace.disable();
+  sdk.start();
+  try {
+    const secret = "provider echoed secret-value";
+    const aiSpan = trace.getTracer("gen_ai").startSpan("chat gpt-test");
+    aiSpan.setAttribute("http.response.status_code", 429);
+    aiSpan.addEvent("ordinary", { detail: "retained" });
+    aiSpan.recordException(new Error(secret));
+    aiSpan.setStatus({ code: 2, message: secret });
+    aiSpan.end();
+
+    const appSpan = trace.getTracer("vault-guardian/agent").startSpan("agent.reply");
+    appSpan.recordException(new Error(secret));
+    appSpan.setStatus({ code: 2 });
+    appSpan.end();
+
+    const [finishedAI, finishedApp] = exporter.getFinishedSpans();
+    assert.ok(finishedAI);
+    assert.ok(finishedApp);
+    const scrubbed = sanitizeAIReadableSpan(finishedAI);
+
+    assert.equal(scrubbed.name, finishedAI.name);
+    assert.equal(scrubbed.spanContext().spanId, finishedAI.spanContext().spanId);
+    assert.deepEqual(scrubbed.duration, finishedAI.duration);
+    assert.equal(scrubbed.droppedAttributesCount, finishedAI.droppedAttributesCount);
+    assert.equal(scrubbed.droppedEventsCount, finishedAI.droppedEventsCount);
+    assert.equal(scrubbed.instrumentationScope.name, "gen_ai");
+    assert.deepEqual(scrubbed.attributes, { "http.response.status_code": 429 });
+    assert.deepEqual(scrubbed.status, { code: 2 });
+    assert.deepEqual(scrubbed.events.map((event) => event.name), ["ordinary"]);
+    assert.equal(sanitizeAIReadableSpan(finishedApp), finishedApp);
+    assert.equal(JSON.stringify(scrubbed.events).includes(secret), false);
+    assert.equal(JSON.stringify(scrubbed.status).includes(secret), false);
+  } finally {
     await sdk.shutdown();
     trace.disable();
   }

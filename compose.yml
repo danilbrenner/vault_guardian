@@ -34,6 +34,9 @@ services:
       DAILY_CRON: ${DAILY_CRON:-0 8 * * *}
       WEEKLY_CRON: ${WEEKLY_CRON:-0 8 * * 1}
       OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
+      LANGFUSE_BASE_URL: ${LANGFUSE_BASE_URL:-}
+      LANGFUSE_PUBLIC_KEY: ${LANGFUSE_PUBLIC_KEY:-}
+      LANGFUSE_SECRET_KEY: ${LANGFUSE_SECRET_KEY:-}
     volumes:
       - important-data:/var/lib/vault-guardian
     networks:

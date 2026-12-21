@@ -51,6 +51,17 @@ If all important items are fine, the report says `✅ Important — all good` in
 
 A daily check runs at 08:00 local time. It sends a message only when the set of critical findings changes. Age alone does not count. A weekly report is sent every Monday at 08:00 through the same path as `/report`. Set `DAILY_CRON` and `WEEKLY_CRON` to valid node-cron expressions to change the schedules. An invalid value stops the process.
 
+## Langfuse prompts
+
+For managed prompts, set `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY`, and `LANGFUSE_BASE_URL` for your Langfuse instance in `agent/.env` (local) or the root `.env` (Compose). Create these text prompts in the same Langfuse project that receives the traces, and label each active version `production`:
+
+| Prompt name | Starting text |
+| --- | --- |
+| `vault-guardian-system` | [`agent/src/prompts/system-prompt.md`](agent/src/prompts/system-prompt.md) |
+| `vault-guardian-report` | [`agent/src/prompts/report-prompt.md`](agent/src/prompts/report-prompt.md) |
+
+The agent caches each fetched version for 60 seconds. It uses the bundled text when configuration is missing or a fetch fails, including after a five-second timeout. A generation using the managed system prompt links to its version. For reports, the model loads the format through `get_report_prompt`. Prompt fetching is independent of the OTLP collector.
+
 ## MCP server
 
 The MCP server uses Streamable HTTP at `http://localhost:8080/mcp` by default. Run it with `just run-mcp`, which sources `mcp/.env` in the same shell before starting the server. Copy `mcp/.env.example` to `mcp/.env` and set `BW_DATA_DIR` to a writable directory; otherwise bw falls back to `/var/lib/bw`. Set `MCP_ADDR` to change the listen address. Set `BW_DATA_DIR` and `BW_SECRETS_DIR` to override the default Bitwarden data (`/var/lib/bw`) and secret-file (`/run/secrets`) directories. To inspect a running server, use `just inspect-mcp`. The endpoint has no authentication, so keep it on a trusted network and do not expose it publicly.
