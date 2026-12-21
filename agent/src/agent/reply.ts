@@ -28,8 +28,8 @@ export type ReplyRequest = {
   tools?: ToolSet;
   stopWhen?: StopCondition<ToolSet> | Array<StopCondition<ToolSet>>;
   telemetry: {
-    recordInputs: false;
-    recordOutputs: false;
+    recordInputs: true;
+    recordOutputs: true;
   };
 };
 
@@ -119,8 +119,8 @@ export async function completeReply(
       messages: [...(options.prior ?? []), { role: "user", content: message }],
       instructions: INSTRUCTIONS,
       telemetry: {
-        recordInputs: false,
-        recordOutputs: false,
+        recordInputs: true,
+        recordOutputs: true,
       },
     };
     if (options.tools) {

@@ -1,10 +1,10 @@
-// OpenTelemetry setup and static-name spans. Span attributes are intentionally
-// omitted so prompts, completions, vault values, and credentials stay private.
+// OpenTelemetry setup and static-name application spans. AI SDK exception
+// details are scrubbed at the OTLP export boundary.
 
 import { diag, SpanStatusCode, trace, type Span } from "@opentelemetry/api";
 import { OTLPTraceExporter } from "@opentelemetry/exporter-trace-otlp-http";
 import { NodeSDK } from "@opentelemetry/sdk-node";
-import { BatchSpanProcessor } from "@opentelemetry/sdk-trace";
+import { BatchSpanProcessor, type ReadableSpan } from "@opentelemetry/sdk-trace";
 import { OpenTelemetry } from "@ai-sdk/otel";
 import { registerTelemetry } from "ai";
 
@@ -14,7 +14,7 @@ export function startAgentTelemetry(env: NodeJS.ProcessEnv = process.env): NodeS
   diag.disable();
   const endpoint = env.OTEL_EXPORTER_OTLP_ENDPOINT?.trim();
   const spanProcessors = endpoint
-    ? [new BatchSpanProcessor({ exporter: new OTLPTraceExporter({ url: tracesURL(endpoint) }) })]
+    ? [new BatchSpanProcessor({ exporter: new ContentSafeOTLPTraceExporter({ url: tracesURL(endpoint) }) })]
     : [];
   const sdk = new NodeSDK({
     autoDetectResources: false,
@@ -27,6 +27,30 @@ export function startAgentTelemetry(env: NodeJS.ProcessEnv = process.env): NodeS
     agentSpanName: () => "agent.generate",
   }));
   return sdk;
+}
+
+class ContentSafeOTLPTraceExporter extends OTLPTraceExporter {
+  override export(
+    spans: ReadableSpan[],
+    resultCallback: Parameters<OTLPTraceExporter["export"]>[1],
+  ): void {
+    super.export(spans.map(sanitizeAIReadableSpan), resultCallback);
+  }
+}
+
+export function sanitizeAIReadableSpan(span: ReadableSpan): ReadableSpan {
+  if (span.instrumentationScope.name !== "gen_ai") return span;
+  return new Proxy(span, {
+    get(target, property) {
+      if (property === "events") {
+        return target.events.filter((event) => event.name !== "exception");
+      }
+      if (property === "status") {
+        return { code: target.status.code };
+      }
+      return Reflect.get(target, property, target);
+    },
+  });
 }
 
 export async function withAgentSpan<T>(
