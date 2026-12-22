@@ -16,6 +16,10 @@ inspect-mcp:
 test-mcp:
     cd mcp && go test ./...
 
+# Run the TypeScript MCP tests. The running server is still Go.
+test-mcp-ts:
+    cd mcp-ts && npm test
+
 # Run agent tests.
 test-agent:
     cd agent && npm test

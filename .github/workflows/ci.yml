@@ -31,6 +31,31 @@ jobs:
         working-directory: mcp
         run: go build -o /dev/null ./cmd/bw-mcp
 
+  mcp-typescript:
+    name: MCP TypeScript
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22.18"
+          cache: npm
+          cache-dependency-path: mcp-ts/package-lock.json
+
+      - name: Set up just
+        uses: extractions/setup-just@v3
+
+      - name: Install MCP dependencies
+        working-directory: mcp-ts
+        run: npm ci
+
+      - name: Run TypeScript MCP tests
+        run: just test-mcp-ts
+
   agent:
     name: Agent
     runs-on: ubuntu-latest

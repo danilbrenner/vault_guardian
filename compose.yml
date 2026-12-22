@@ -14,6 +14,7 @@ services:
       - bw_master_password
     volumes:
       - bw-data:/var/lib/bw
+      - mcp-important-data:/var/lib/important
     networks:
       - guardian
 
@@ -60,6 +61,7 @@ networks:
 
 volumes:
   bw-data:
+  mcp-important-data:
   important-data:
 
 secrets:
