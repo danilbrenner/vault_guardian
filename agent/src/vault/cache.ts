@@ -2,7 +2,7 @@
 
 import { z } from "zod";
 
-import { readToolJson, type ToolResult } from "./items.ts";
+import { readToolJson, type ToolResult } from "./result.ts";
 
 const syncSchema = z.object({
   synced_at: z.string().min(1, { error: "force_sync returned no sync time" }),

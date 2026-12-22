@@ -60,14 +60,6 @@ export function mcpEndpoint(env: NodeJS.ProcessEnv): string {
   return `${url.origin}/mcp`;
 }
 
-export function importantPath(env: NodeJS.ProcessEnv): string {
-  const raw = env.IMPORTANT_PATH;
-  if (raw === undefined || raw.trim() === "") {
-    throw new ConfigError("IMPORTANT_PATH is required");
-  }
-  return raw.trim();
-}
-
 export function dailyCron(env: NodeJS.ProcessEnv): string {
   const raw = env.DAILY_CRON;
   if (raw === undefined || raw.trim() === "") return "0 8 * * *";

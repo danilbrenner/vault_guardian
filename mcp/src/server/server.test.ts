@@ -20,6 +20,8 @@ async function fixture(t: TestContext) {
     id, name: `Vault item ${id}`, type: 1, creationDate: now, login,
     notes: "test-vault-note", passwordHistory: [{ password: "test-password-history" }],
   }));
+  const passwords = new Map<string, string>();
+  let selectedIds = new Set(items.map(({ id }) => id));
   const commands = new Map([
     ["status", JSON.stringify({ status: "locked", userEmail: "test-private-email", userId: "test-private-user" })],
     ["unlock --passwordenv BW_PASSWORD --raw", "test-session-token"],
@@ -96,9 +98,23 @@ async function fixture(t: TestContext) {
     base, calls, logs, headers, initialize, rpc, important, connectTools,
     setReadFailure: (fail: boolean) => { failRead = fail; },
     setItems: (ids: string[]) => {
-      commands.set("list items", JSON.stringify(items.filter(({ id }) => ids.includes(id))));
+      selectedIds = new Set(ids);
+      updateReadItems();
+    },
+    setPasswords: (values: Record<string, string>) => {
+      for (const [id, password] of Object.entries(values)) passwords.set(id, password);
+      updateReadItems();
     },
   };
+
+  function updateReadItems() {
+    commands.set("list items", JSON.stringify(items
+      .filter(({ id }) => selectedIds.has(id))
+      .map((item) => ({
+        ...item,
+        login: { ...login, password: passwords.get(item.id) ?? login.password },
+      }))));
+  }
 }
 
 test("Streamable HTTP tools preserve schemas and expose only public vault fields", async (t) => {
@@ -108,12 +124,20 @@ test("Streamable HTTP tools preserve schemas and expose only public vault fields
 
   const { body: { result: { tools } } } = await rpc("tools/list", {}, session);
   assert.deepEqual(tools.map(({ name }: { name: string }) => name).sort(),
-    ["add_important", "cache_status", "force_sync", "forget_important", "get_duplicates", "get_item", "list_important", "list_items", "ping"]);
+    ["add_important", "cache_status", "force_sync", "forget_important", "get_duplicates", "get_item", "list_important", "list_important_vulnerabilities", "list_items", "ping"]);
+  assert.equal(tools.some(({ name }: { name: string }) => name === "critical_findings"), false);
   const schemas = Object.fromEntries(tools.map(({ name, outputSchema }: { name: string; outputSchema: unknown }) => [name, outputSchema]));
   assert.equal(schemas.get_duplicates.type, "array");
   assert.deepEqual(schemas.get_duplicates.items.properties.logins.items.required, ["id", "name", "username", "folder"]);
   assert.deepEqual(schemas.get_item.properties.folder.anyOf, [{ type: "null" }, { type: "string" }]);
   assert.deepEqual(schemas.cache_status.properties.last_sync.anyOf, [{ type: "null" }, { type: "string" }]);
+  assert.deepEqual(tools.find(({ name }: { name: string }) => name === "list_important_vulnerabilities").inputSchema, {
+    additionalProperties: false, properties: {}, type: "object",
+  });
+  assert.deepEqual(Object.keys(schemas.list_important_vulnerabilities.properties), ["items"]);
+  const inputSchemas = Object.fromEntries(tools.map(({ name, inputSchema }: { name: string; inputSchema: unknown }) => [name, inputSchema]));
+  assert.deepEqual(inputSchemas.list_items.properties.filter.enum, ["all", "weak", "duplicate", "important", "not_important"]);
+  assert.deepEqual(inputSchemas.list_important.properties.filter.enum, ["all", "weak", "duplicate"]);
 
   async function call(name: string, args?: object) {
     const { body } = await rpc("tools/call", { name, arguments: args }, session);
@@ -209,6 +233,60 @@ test("important tools propagate cold refresh failure and reuse a successful empt
   assert.equal((await call("add_important", { id: "one" })).isError, true);
   assert.equal(calls.filter((command) => command === "sync").length, 5);
   assert.deepEqual(important.list(), [{ id: "one", note: "stored note" }]);
+});
+
+test("important vulnerability listing returns marked items below Strong in the list_important shape", async (t) => {
+  const { connectTools, setPasswords } = await fixture(t);
+  const call = await connectTools();
+  setPasswords({
+    one: "abcdefghijklmn", // Moderate
+    two: "Abcdefghijklmno", // Strong
+  });
+  await call("add_important", { id: "one", note: "rotate soon" });
+  await call("add_important", { id: "two", note: "keep strong" });
+  await call("force_sync");
+
+  const moderate = await call("list_important_vulnerabilities");
+  const allImportant = (await call("list_important")).structuredContent.items;
+  assert.deepEqual(allImportant.map(({ id }: { id: string }) => id), ["one", "two"]);
+  assert.deepEqual(moderate.structuredContent, { items: [allImportant[0]] });
+  assert.equal(moderate.structuredContent.items[0].strength, "Moderate");
+  assert.equal((await call("list_important_vulnerabilities", { filter: "all" })).isError, true);
+
+  setPasswords({ one: "abc" }); // VeryWeak
+  await call("force_sync");
+  assert.deepEqual((await call("list_important_vulnerabilities")).structuredContent.items.map(
+    ({ id, strength, note }: { id: string; strength: string; note: string }) => ({ id, strength, note }),
+  ), [{ id: "one", strength: "VeryWeak", note: "rotate soon" }]);
+
+  setPasswords({ one: "abcdefghijk" }); // Weak
+  await call("force_sync");
+  assert.equal((await call("list_important_vulnerabilities")).structuredContent.items[0].strength, "Weak");
+});
+
+test("list_items important filters combine with age without exposing mark metadata", async (t) => {
+  const { connectTools } = await fixture(t);
+  const call = await connectTools();
+  await call("add_important", { id: "one", note: "private mark note" });
+
+  const importantItems = (await call("list_items", { filter: "important" })).structuredContent.items;
+  assert.deepEqual(importantItems.map(({ id }: { id: string }) => id), ["one"]);
+  assert.equal("note" in importantItems[0], false);
+  assert.equal("is_important" in importantItems[0], false);
+  assert.deepEqual((await call("list_items", { filter: "not_important" })).structuredContent.items.map(
+    ({ id }: { id: string }) => id,
+  ), ["two"]);
+  assert.deepEqual((await call("list_items", { filter: "important", min_age_days: 1 })).structuredContent.items, []);
+  assert.deepEqual((await call("list_items", { filter: "not_important", min_age_days: 1 })).structuredContent.items, []);
+});
+
+test("list_important_vulnerabilities propagates cold refresh failure", async (t) => {
+  const { connectTools, important, setReadFailure } = await fixture(t);
+  important.add("one", "stored note");
+  setReadFailure(true);
+  const failure = await (await connectTools())("list_important_vulnerabilities");
+  assert.equal(failure.isError, true);
+  assert.deepEqual(failure.content, [{ type: "text", text: "list_important_vulnerabilities failed" }]);
 });
 
 test("session diagnostics contain only status, trace id, and a known initialization method", async (t) => {

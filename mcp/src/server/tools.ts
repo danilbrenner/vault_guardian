@@ -2,7 +2,7 @@ import type { Context } from "@opentelemetry/api";
 import { z } from "zod";
 import type { VaultCache } from "../cache/cache.ts";
 import type { ImportantStore } from "../important/important-store.ts";
-import { importantIdSchema } from "../model/model.ts";
+import { importantIdSchema, type Login } from "../model/model.ts";
 import { filterLogins, findDuplicateGroups } from "./filters.ts";
 
 const nullableText = z.union([z.null(), z.string()]);
@@ -22,13 +22,19 @@ const login = z.strictObject({
   hash: z.string(),
 });
 const noArgs = z.strictObject({});
-const listArgs = z.strictObject({
+const listItemsArgs = z.strictObject({
+  filter: z.enum(["all", "weak", "duplicate", "important", "not_important"]).optional(),
+  min_age_days: integer.optional(),
+});
+const listImportantArgs = z.strictObject({
   filter: z.enum(["all", "weak", "duplicate"]).optional(),
   min_age_days: integer.optional(),
 });
 const importantId = importantIdSchema.describe("Bitwarden item id");
 
 type ToolContext = { signal: AbortSignal; parent: Context };
+type ImportantLogin = Login & { note: string };
+type VulnerableStrength = Extract<Login["strength"], "Moderate" | "Weak" | "VeryWeak">;
 
 export function vaultTools(cache: VaultCache, important: ImportantStore) {
   return [
@@ -37,22 +43,28 @@ export function vaultTools(cache: VaultCache, important: ImportantStore) {
       z.strictObject({ status: z.string().describe("ok when the server is running") }),
       () => ({ status: "ok" })),
     tool("list_items", "List cached vault items and password metrics. Refreshes once if the cache has never been synced.",
-      listArgs,
+      listItemsArgs,
       z.strictObject({ items: z.union([z.null(), z.array(login)]) }),
-      async (input, { signal, parent }) => ({ items: filterLogins(await cache.listItems(signal, parent), input) })),
+      async (input, { signal, parent }) => {
+        const items = await cache.listItems(signal, parent);
+        const importantIds = input.filter === "important" || input.filter === "not_important"
+          ? new Set(important.list().map(({ id }) => id))
+          : undefined;
+        return { items: filterLogins(items, input, importantIds) };
+      }),
     tool("list_important", "List important vault items with their custom notes. Refreshes once if the cache has never been synced.",
-      listArgs,
+      listImportantArgs,
       z.strictObject({ items: z.array(login.extend({ note: z.string() })) }),
       async (input, { signal, parent }) => {
         const items = filterLogins(await cache.listItems(signal, parent), input);
-        const notes = new Map(important.list().map(({ id, note }) => [id, note]));
-        return {
-          items: items.flatMap((item) => {
-            const note = notes.get(item.id);
-            return note === undefined ? [] : [{ ...item, note }];
-          }),
-        };
+        return { items: joinImportant(items, important) };
       }),
+    tool("list_important_vulnerabilities", "List important vault items with passwords below Strong. Refreshes once if the cache has never been synced.",
+      noArgs,
+      z.strictObject({ items: z.array(login.extend({ note: z.string() })) }),
+      async (_, { signal, parent }) => ({
+        items: joinImportant(await cache.listItems(signal, parent), important).filter(isVulnerable),
+      })),
     tool("add_important", "Mark a vault item important. Replaces its note; omit the note to clear it.",
       z.strictObject({ id: importantId, note: z.string().optional() }),
       z.strictObject({ id: z.string(), note: z.string() }),
@@ -158,6 +170,18 @@ function wireSchema(schema: z.ZodType) {
 }
 
 class ToolError extends Error {}
+
+function joinImportant(items: readonly Login[], important: ImportantStore): ImportantLogin[] {
+  const notes = new Map(important.list().map(({ id, note }) => [id, note]));
+  return items.flatMap((item) => {
+    const note = notes.get(item.id);
+    return note === undefined ? [] : [{ ...item, note }];
+  });
+}
+
+function isVulnerable(item: ImportantLogin): item is ImportantLogin & { strength: VulnerableStrength } {
+  return item.strength === "Moderate" || item.strength === "Weak" || item.strength === "VeryWeak";
+}
 
 function toolError(text: string) {
   return { content: [{ type: "text", text }], isError: true };

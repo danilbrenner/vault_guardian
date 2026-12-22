@@ -60,6 +60,22 @@ test("filterLogins preserves input order and applies the Go filter thresholds", 
   );
 });
 
+test("important filters use mark membership and combine with minimum age", () => {
+  const importantIds = new Set(["dup-old-1", "strong"]);
+  assert.deepEqual(
+    filterLogins(items, { filter: "important" }, importantIds).map(({ id }) => id),
+    ["dup-old-1", "strong"],
+  );
+  assert.deepEqual(
+    filterLogins(items, { filter: "important", min_age_days: 100 }, importantIds).map(({ id }) => id),
+    ["dup-old-1", "strong"],
+  );
+  assert.deepEqual(
+    filterLogins(items, { filter: "not_important", min_age_days: 50 }, importantIds).map(({ id }) => id),
+    ["dup-old-2", "dup-strong-1"],
+  );
+});
+
 test("findDuplicateGroups sorts hashes and preserves member order and public fields", () => {
   const groups = findDuplicateGroups(items);
   assert.deepEqual(groups.map(({ hash }) => hash), ["hash-a", "hash-z"]);

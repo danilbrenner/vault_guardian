@@ -1,18 +1,20 @@
 // Composition root. One agent: vault, conversation, reply, bot, schedule.
 // Collaborators are plain functions. Process signals and telemetry stay in index.ts.
 
-import type { ToolSet } from "ai";
+import type { DatabaseSync } from "node:sqlite";
 import type { Bot } from "grammy";
 
-import { reply as replyTo, type ReplyGenerate, type ReplyModel } from "./agent/reply.ts";
+import { completeReport, reply as replyTo, type ReplyGenerate, type ReplyModel } from "./agent/reply.ts";
 import { createPromptClient, type PromptLoader } from "./prompts/prompt.ts";
 import { reportTools } from "./prompts/report-tool.ts";
 import { SerialQueue, type Queue } from "./conversation/queue.ts";
-import { chainsDbPath, openConversation, type ConversationStore } from "./conversation/store.ts";
-import { allowedChatId, importantPath, mcpEndpoint, openaiApiKey, openaiModel, telegramToken } from "./env.ts";
-import { importantTools } from "./important/tools.ts";
-import { findingsStatePath, loadFindings, scheduleFromEnv, watchVault } from "./schedule/schedule.ts";
-import { createBot, startPolling, type Reply } from "./telegram/telegram.ts";
+import { openConversation, type ConversationStore } from "./conversation/store.ts";
+import { allowedChatId, mcpEndpoint, openaiApiKey, openaiModel, telegramToken } from "./env.ts";
+import { createReportFlow, type ReportFlow } from "./report/flow.ts";
+import { openReportMemory } from "./report/memory.ts";
+import { scheduleFromEnv, watchVault } from "./schedule/schedule.ts";
+import { agentDbPath, openDatabase } from "./storage/db.ts";
+import { createBot, startPolling } from "./telegram/telegram.ts";
 import { connectVault, type VaultSession } from "./vault/client.ts";
 
 export type AppDeps = {
@@ -30,7 +32,7 @@ type AgentConfig = {
   apiKey: string;
   model: string;
   endpoint: string;
-  file: string;
+  dataDir: string;
   daily: string;
   weekly: string;
 };
@@ -41,10 +43,11 @@ type Agent = {
 };
 
 export async function main(
+  dataDir: string,
   env: NodeJS.ProcessEnv = process.env,
   deps: AppDeps = {},
 ): Promise<void> {
-  const config = readConfig(env);
+  const config = readConfig(env, dataDir);
   const prompts = createPromptClient({
     baseUrl: env.LANGFUSE_BASE_URL,
     publicKey: env.LANGFUSE_PUBLIC_KEY,
@@ -58,13 +61,12 @@ export async function main(
   }
 }
 
-function readConfig(env: NodeJS.ProcessEnv): AgentConfig {
+function readConfig(env: NodeJS.ProcessEnv, dataDir: string): AgentConfig {
   const token = telegramToken(env);
   const chatId = allowedChatId(env);
   const apiKey = openaiApiKey(env);
   const model = openaiModel(env);
   const endpoint = mcpEndpoint(env);
-  const file = importantPath(env);
   const schedule = scheduleFromEnv(env);
   return {
     token,
@@ -72,7 +74,7 @@ function readConfig(env: NodeJS.ProcessEnv): AgentConfig {
     apiKey,
     model,
     endpoint,
-    file,
+    dataDir,
     daily: schedule.daily,
     weekly: schedule.weekly,
   };
@@ -86,36 +88,46 @@ async function createAgent(
   const connect = deps.connect ?? connectVault;
   
   const vault = await connect(config.endpoint);
-  let chains: ConversationStore | undefined;
+  let db: DatabaseSync | undefined;
   let stopSchedule: () => void | Promise<void> = () => {};
   
   const stop = async () => {
     try {
       await stopSchedule();
     } finally {
-      chains?.close();
-      await vault.close();
+      try {
+        db?.close();
+      } finally {
+        await vault.close();
+      }
     }
   };
 
   try {
-    chains = openConversation(chainsDbPath(config.file), config.chatId);
+    db = openDatabase(agentDbPath(config.dataDir), config.chatId);
+    const chains = openConversation(db, config.chatId);
+    const memory = openReportMemory(db);
     const queue = new SerialQueue();
     
-    const tools = {
-      ...await vault.tools(),
-      ...importantTools(config.file, vault),
-      ...reportTools(prompts),
+    const vaultTools = await vault.tools();
+    const tools = { ...vaultTools, ...reportTools(prompts) };
+    const completion = {
+      apiKey: config.apiKey,
+      model: config.model,
+      prompts,
+      generate: deps.generate,
+      languageModel: deps.languageModel,
     };
-    
-    const reply = bindReply(config, vault, deps, tools, prompts);
+    const report = createReportFlow(memory, (text, state, prior) =>
+      completeReport(text, { ...completion, tools: vaultTools, prior }, state));
     const bot = createBot(config.token, {
       allowedChatId: config.chatId,
-      reply,
+      reply: (text, prior) => replyTo(text, { ...completion, vault, tools, prior }),
+      report,
       queue,
       conversation: chains,
     });
-    const schedule = deps.schedule ?? productionSchedule(config, vault, chains, reply, queue);
+    const schedule = deps.schedule ?? productionSchedule(config, report, chains, queue);
     stopSchedule = schedule(bot).stop;
     const start = deps.start ?? startPolling;
     return {
@@ -128,30 +140,10 @@ async function createAgent(
   }
 }
 
-function bindReply(
-  config: AgentConfig,
-  vault: VaultSession,
-  deps: AppDeps,
-  tools: ToolSet,
-  prompts: PromptLoader,
-): Reply {
-  return (text, prior) => replyTo(text, {
-    vault,
-    apiKey: config.apiKey,
-    model: config.model,
-    tools,
-    prompts,
-    prior,
-    generate: deps.generate,
-    languageModel: deps.languageModel,
-  });
-}
-
 function productionSchedule(
   config: AgentConfig,
-  vault: VaultSession,
+  report: ReportFlow,
   chains: ConversationStore,
-  reply: Reply,
   queue: Queue,
 ): (bot: Bot) => { stop: () => Promise<void> } {
   return (bot) => watchVault({
@@ -159,12 +151,7 @@ function productionSchedule(
     chatId: config.chatId,
     daily: config.daily,
     weekly: config.weekly,
-    refresh: async () => {
-      await vault.sync();
-    },
-    findings: () => loadFindings(config.file, vault),
-    stateFile: findingsStatePath(config.file),
-    reply,
+    report,
     queue,
     rememberSent: (messageId, text) => {
       chains.recordReport(messageId, text);

@@ -1,14 +1,13 @@
-// Reply chains live in vault-guardian.db next to the important-item CSV.
+// Reply chains live in vault-guardian.db in the agent's data directory.
 // One row is one message. Message ids are unique per chat, so the key includes the chat id.
 // The chain is a recursive CTE over reply_to_id, not a scan of the table.
 // A cycle stops the walk. Incoming-message state is pending, ready, or done so a replay can resume.
 // The database and its directory are private to this user. Message text is not logged.
 
-import { chmodSync, closeSync, mkdirSync, openSync } from "node:fs";
-import path from "node:path";
-import { DatabaseSync } from "node:sqlite";
+import type { DatabaseSync } from "node:sqlite";
 
 import type { ChatMessage } from "../agent/reply.ts";
+import { transaction } from "../storage/db.ts";
 
 export type Role = "user" | "assistant";
 
@@ -51,27 +50,13 @@ export type ConversationStore = {
   insert(row: StoredMessage): void;
   chain(messageId: number): StoredMessage[];
   list(): StoredMessage[];
-  close(): void;
 };
 
-export function chainsDbPath(importantPath: string): string {
-  return path.join(path.dirname(importantPath), "vault-guardian.db");
-}
-
 export function openConversation(
-  file: string,
+  db: DatabaseSync,
   chatId: number,
   now: () => string = () => new Date().toISOString(),
 ): ConversationStore {
-  const dir = path.dirname(file);
-  mkdirSync(dir, { recursive: true, mode: 0o700 });
-  chmodSync(dir, 0o700);
-  const fd = openSync(file, "a", 0o600);
-  closeSync(fd);
-  chmodSync(file, 0o600);
-  const db = new DatabaseSync(file);
-  chmodSync(file, 0o600);
-  ensureSchema(db, chatId);
   const insert = db.prepare(`
     INSERT INTO messages (chat_id, message_id, reply_to_id, role, message, received_at, processing_status, draft)
     VALUES (?, ?, ?, ?, ?, ?, NULL, NULL)
@@ -261,81 +246,7 @@ export function openConversation(
         return parsed;
       });
     },
-    close() {
-      db.close();
-    },
   };
-}
-
-function ensureSchema(db: DatabaseSync, chatId: number): void {
-  const messageColumns = columnNames(db);
-  if (messageColumns.length === 0) {
-    transaction(db, () => {
-      createMessages(db);
-    });
-    return;
-  }
-  if (messageColumns.includes("chat_id") && messageColumns.includes("processing_status") && messageColumns.includes("draft")) return;
-  transaction(db, () => {
-    if (!messageColumns.includes("chat_id")) {
-      migrateMessages(db, chatId);
-    } else {
-      if (!messageColumns.includes("processing_status")) {
-        db.exec(`ALTER TABLE messages ADD COLUMN processing_status TEXT
-          CHECK (processing_status IS NULL OR processing_status IN ('pending', 'ready', 'done'))`);
-      }
-      if (!messageColumns.includes("draft")) db.exec("ALTER TABLE messages ADD COLUMN draft TEXT");
-    }
-  });
-}
-
-function columnNames(db: DatabaseSync): string[] {
-  return db.prepare("PRAGMA table_info(messages)").all().flatMap((row) => {
-    if (typeof row !== "object" || row === null || !("name" in row) || typeof row.name !== "string") return [];
-    return [row.name];
-  });
-}
-
-function createMessages(db: DatabaseSync): void {
-  db.exec(`
-    CREATE TABLE messages (
-      chat_id INTEGER NOT NULL,
-      message_id INTEGER NOT NULL,
-      reply_to_id INTEGER,
-      role TEXT NOT NULL CHECK (role IN ('user', 'assistant')),
-      message TEXT NOT NULL,
-      received_at TEXT NOT NULL,
-      processing_status TEXT CHECK (processing_status IS NULL OR processing_status IN ('pending', 'ready', 'done')),
-      draft TEXT,
-      PRIMARY KEY (chat_id, message_id)
-    )
-  `);
-}
-
-function migrateMessages(db: DatabaseSync, chatId: number): void {
-  createMessagesNext(db);
-  db.prepare(`
-    INSERT INTO messages_next (chat_id, message_id, reply_to_id, role, message, received_at)
-    SELECT ?, message_id, reply_to_id, role, message, received_at FROM messages
-  `).run(chatId);
-  db.exec("DROP TABLE messages");
-  db.exec("ALTER TABLE messages_next RENAME TO messages");
-}
-
-function createMessagesNext(db: DatabaseSync): void {
-  db.exec(`
-    CREATE TABLE messages_next (
-      chat_id INTEGER NOT NULL,
-      message_id INTEGER NOT NULL,
-      reply_to_id INTEGER,
-      role TEXT NOT NULL CHECK (role IN ('user', 'assistant')),
-      message TEXT NOT NULL,
-      received_at TEXT NOT NULL,
-      processing_status TEXT CHECK (processing_status IS NULL OR processing_status IN ('pending', 'ready', 'done')),
-      draft TEXT,
-      PRIMARY KEY (chat_id, message_id)
-    )
-  `);
 }
 
 function stored(run: () => void): void {
@@ -344,21 +255,6 @@ function stored(run: () => void): void {
   } catch (err) {
     if (err instanceof Error && err.message === "conversation message was not stored") throw err;
     throw new Error("conversation message was not stored");
-  }
-}
-
-function transaction(db: DatabaseSync, run: () => void): void {
-  db.exec("BEGIN IMMEDIATE");
-  try {
-    run();
-    db.exec("COMMIT");
-  } catch (err) {
-    try {
-      db.exec("ROLLBACK");
-    } catch {
-      // The transaction is already closed.
-    }
-    throw err;
   }
 }
 

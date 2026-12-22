@@ -1,6 +1,6 @@
 import type { Login } from "../model/model.ts";
 
-export type LoginFilter = "all" | "weak" | "duplicate";
+export type LoginFilter = "all" | "weak" | "duplicate" | "important" | "not_important";
 
 export interface DuplicateLogin {
   id: string;
@@ -18,6 +18,7 @@ export interface DuplicateGroup {
 export function filterLogins(
   items: readonly Login[],
   input: { filter?: LoginFilter; min_age_days?: number },
+  importantIds: ReadonlySet<string> = new Set(),
 ): Login[] {
   const duplicateCounts = new Map<string, number>();
   if (input.filter === "duplicate") {
@@ -39,6 +40,10 @@ export function filterLogins(
         return login.strength === "VeryWeak" || login.strength === "Weak";
       case "duplicate":
         return (duplicateCounts.get(login.hash) ?? 0) >= 2;
+      case "important":
+        return importantIds.has(login.id);
+      case "not_important":
+        return !importantIds.has(login.id);
       default:
         return false;
     }

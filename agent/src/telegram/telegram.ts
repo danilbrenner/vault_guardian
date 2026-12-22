@@ -7,6 +7,7 @@ import type { BotCommand, Message, MessageEntity, ReplyParameters } from "grammy
 import type { ChatMessage } from "../agent/reply.ts";
 import type { Queue } from "../conversation/queue.ts";
 import type { ConversationStore, IncomingMessage } from "../conversation/store.ts";
+import type { ReportFlow } from "../report/flow.ts";
 import { allowOnly, type DropLog } from "./allowlist.ts";
 import { registerCommands } from "./commands.ts";
 
@@ -48,6 +49,7 @@ export function createBot(
     allowedChatId: number;
     log?: DropLog;
     reply: Reply;
+    report?: ReportFlow;
     queue?: Queue;
     conversation?: ConversationStore;
   },
@@ -95,6 +97,7 @@ async function handleText(
   ctx: Context,
   options: {
     reply: Reply;
+    report?: ReportFlow;
     conversation?: ConversationStore;
   },
 ): Promise<void> {
@@ -107,30 +110,36 @@ async function handleText(
   let replySent = false;
 
   try {
-    const started = options.conversation
-      ? options.conversation.begin(incomingMessage(message, message.text))
-      : undefined;
+    const incoming = incomingMessage(message, message.text);
+    const started = options.conversation?.begin(incoming);
 
     if (started?.status === "done") return;
 
+    const reportFlow = message.text === "/report" ? options.report : undefined;
     await reactSafely(ctx, "👀");
 
-    const reply = started?.status === "ready"
-      ? started.reply
-      : await options.reply(message.text, started?.status === "pending" ? started.prior : undefined);
+    let prior = started?.status === "pending" ? started.prior : undefined;
+    if (reportFlow && started?.status === "ready") prior = options.conversation?.priorMessages(incoming.replyTo);
+    const report = await reportFlow?.generate(message.text, prior);
+    const reply = report?.report ?? (started?.status === "ready" ? started.reply : await options.reply(message.text, prior));
 
-    if (started?.status === "pending") options.conversation?.stage(message.message_id, reply);
+    // Report text and its proposed memory are regenerated together on retry.
+    if (!report && started?.status === "pending") options.conversation?.stage(message.message_id, reply);
 
     const sentId = await sendFormatted(ctx.api, message.chat.id, reply, { reply_parameters: replyParameters });
     replySent = true;
 
-    if (options.conversation) {
-      if (sentId === undefined) throw new Error("telegram send did not return a message id");
-      options.conversation.commit({
-        messageId: sentId,
-        text: reply,
-        replyToId: message.message_id,
-      });
+    try {
+      if (report) reportFlow?.recordSent(report);
+    } finally {
+      if (options.conversation) {
+        if (sentId === undefined) throw new Error("telegram send did not return a message id");
+        options.conversation.commit({
+          messageId: sentId,
+          text: reply,
+          replyToId: message.message_id,
+        });
+      }
     }
 
     await reactSafely(ctx, "👍");

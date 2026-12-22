@@ -30,7 +30,6 @@ test("connectVault uses streamable HTTP and does not follow redirects", async ()
     seen.push(config);
     return {
       tools: async () => ({ list_items: { description: "list" } }) as unknown as ToolSet,
-      listItems: async () => [],
       sync: async () => ({ synced_at: "2026-11-29T08:00:00Z", items_count: 1 }),
       status: async () => ({
         last_sync: null,

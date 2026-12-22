@@ -1,28 +1,19 @@
-// In-process cron. Daily sends only when the critical finding set changes.
-// Weekly always sends /report through the agent. No second dispatcher.
-
-import { readFile, writeFile } from "node:fs/promises";
+// In-process cron. Scheduled reports share the report memory with /report.
 
 import cron, { type ScheduledTask } from "node-cron";
 
 import { ConfigError, dailyCron, weeklyCron } from "../env.ts";
-import { criticalFindings, findingFingerprint, type Finding } from "../important/findings.ts";
-import { listImportant } from "../important/store.ts";
 import type { Queue } from "../conversation/queue.ts";
+import type { ReportFlow } from "../report/flow.ts";
 import { sendFormatted, type FormattedApi } from "../telegram/telegram.ts";
-import type { Login } from "../vault/items.ts";
 
 export const DAILY_PROMPT =
-  "Daily check. The critical finding set changed. Write the report for the current critical problems. Do not request a password.";
+  "Daily check. Review the current vulnerabilities in important items and write the report.";
 
 export type CronScheduler = (
   expression: string,
   run: () => Promise<void>,
 ) => Pick<ScheduledTask, "stop">;
-
-export type VaultList = {
-  listItems: () => Promise<Login[]>;
-};
 
 export function scheduleFromEnv(env: NodeJS.ProcessEnv): { daily: string; weekly: string } {
   const daily = dailyCron(env);
@@ -32,96 +23,36 @@ export function scheduleFromEnv(env: NodeJS.ProcessEnv): { daily: string; weekly
   return { daily, weekly };
 }
 
-export function findingsStatePath(csvPath: string): string {
-  return `${csvPath}.findings`;
-}
-
-export async function readFindingsState(file: string): Promise<string | null> {
-  try {
-    const text = await readFile(file, "utf8");
-    return text.endsWith("\n") ? text.slice(0, -1) : text;
-  } catch (err) {
-    if (isNotFound(err)) return null;
-    throw err;
-  }
-}
-
-export async function writeFindingsState(file: string, value: string): Promise<void> {
-  await writeFile(file, value === "" ? "" : `${value}\n`, "utf8");
-}
-
-export async function loadFindings(file: string, vault: VaultList): Promise<Finding[]> {
-  const [critical, logins] = await Promise.all([listImportant(file), vault.listItems()]);
-  return criticalFindings(critical, logins);
-}
-
-export async function runDaily(deps: {
-  findings: () => Promise<Finding[]>;
-  readState: () => Promise<string | null>;
-  writeState: (value: string) => Promise<void>;
-  reply: (text: string) => Promise<string>;
-  send: (text: string) => Promise<void>;
-}): Promise<"sent" | "silent"> {
-  const current = findingFingerprint(await deps.findings());
-  const previous = await deps.readState();
-  if (previous === current) return "silent";
-  if (previous === null && current === "") {
-    await deps.writeState(current);
-    return "silent";
-  }
-  const text = await deps.reply(DAILY_PROMPT);
-  await deps.send(text);
-  await deps.writeState(current);
-  return "sent";
-}
-
-export async function runWeekly(deps: {
-  reply: (text: string) => Promise<string>;
-  send: (text: string) => Promise<void>;
-}): Promise<void> {
-  const text = await deps.reply("/report");
-  await deps.send(text);
-}
-
 export function watchVault(options: {
   bot: { api: FormattedApi };
   chatId: number;
   daily: string;
   weekly: string;
-  refresh: () => Promise<void>;
-  findings: () => Promise<Finding[]>;
-  stateFile: string;
-  reply: (text: string) => Promise<string>;
+  report: ReportFlow;
   schedule?: CronScheduler;
   queue?: Queue;
   rememberSent?: (messageId: number, text: string) => void;
 }): { stop: () => Promise<void> } {
   const gate = <T>(run: () => Promise<T>): Promise<T> =>
     options.queue ? options.queue.enqueue(run) : run();
-  const send = async (text: string): Promise<void> => {
-    const sentId = await sendFormatted(options.bot.api, options.chatId, text);
-    if (!options.rememberSent) return;
-    if (sentId === undefined) throw new Error("telegram send did not return a message id");
-    options.rememberSent(sentId, text);
-  };
+  const runReport = (prompt: string) => gate(async () => {
+    const result = await options.report.generate(prompt);
+    const sentId = await sendFormatted(options.bot.api, options.chatId, result.report);
+    try {
+      options.report.recordSent(result);
+    } finally {
+      if (options.rememberSent) {
+        if (sentId === undefined) throw new Error("telegram send did not return a message id");
+        options.rememberSent(sentId, result.report);
+      }
+    }
+  });
   return startScheduler({
     schedule: options.schedule,
     daily: options.daily,
     weekly: options.weekly,
-    runDaily: () => gate(async () => {
-      await options.refresh();
-      await runDaily({
-        findings: options.findings,
-        readState: () => readFindingsState(options.stateFile),
-        writeState: (value) => writeFindingsState(options.stateFile, value),
-        reply: options.reply,
-        send,
-      });
-    }),
-    runWeekly: () => gate(async () => {
-      await options.refresh();
-      await runWeekly({ reply: options.reply, send });
-    }),
+    runDaily: () => runReport(DAILY_PROMPT),
+    runWeekly: () => runReport("/report"),
   });
 }
 
@@ -159,8 +90,4 @@ function scheduleCron(expression: string, run: () => Promise<void>): ScheduledTa
 function logSchedulerError(err: unknown): void {
   const name = err instanceof Error ? err.name : "Error";
   console.error(`scheduler: ${name}`);
-}
-
-function isNotFound(err: unknown): boolean {
-  return typeof err === "object" && err !== null && "code" in err && err.code === "ENOENT";
 }

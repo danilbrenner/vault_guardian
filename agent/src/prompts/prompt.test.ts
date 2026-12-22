@@ -5,7 +5,6 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { COMMANDS } from "../telegram/commands.ts";
-import { DAILY_PROMPT } from "../schedule/schedule.ts";
 import { createPromptClient } from "./prompt.ts";
 
 const TOOLS = [
@@ -14,9 +13,10 @@ const TOOLS = [
   "get_duplicates",
   "force_sync",
   "cache_status",
-  "save_important",
   "list_important",
-  "critical_findings",
+  "list_important_vulnerabilities",
+  "add_important",
+  "forget_important",
 ];
 
 const promptDirectory = path.dirname(fileURLToPath(import.meta.url));
@@ -34,17 +34,26 @@ test("the general system prompt describes the tools and never requests a passwor
   assert.equal(prompt, file);
   assert.match(prompt, /Never ask for, accept, or repeat a password/);
   assert.match(prompt, /If the needed context is not in the chain, say you do not know what the user refers to and do not guess/);
-  assert.match(prompt, /include the vault name and masked username, not the id/);
+  assert.match(prompt, /include the vault name and real Bitwarden username, not the id/);
+  assert.match(prompt, /Use the username exactly as returned, including an empty username/);
   assert.match(prompt, /Follow the latest user message/);
   assert.match(prompt, /no password field to request/);
   for (const name of TOOLS) assert.match(prompt, new RegExp(`\\b${name}\\b`));
-  assert.match(prompt, /\/report, asks for a report, or sends the daily check sentence/);
-  assert.match(prompt, /call get_report_prompt and follow its text/);
-  assert.ok(prompt.includes(DAILY_PROMPT));
+  assert.match(prompt, /Daily check\. Review the current vulnerabilities in important items and write the report\./);
+  assert.match(prompt, /explicitly call list_important_vulnerabilities for current data/);
+  assert.match(prompt, /Only if report instructions were not already supplied, call get_report_prompt/);
+  assert.match(prompt, /structured report requests preload those instructions and do not provide that prompt tool/);
+  assert.match(prompt, /always produce and send a report/);
+  assert.match(prompt, /never suppress a report because the sets match/);
+  assert.match(prompt, /Do not call tools to read or write report memory/);
   assert.equal(prompt.includes("🔐 Vault Guardian — Report"), false);
   assert.equal(prompt.includes("Important: 8"), false);
-  assert.match(prompt, /save_important with the complete updated list/);
-  for (const obsolete of ["upsert_important", "delete_important", "allow_weak"]) {
+  assert.match(prompt, /call add_important or forget_important for each id/);
+  assert.match(prompt, /These tools each take one id/);
+  assert.match(prompt, /Supplying a note replaces the saved note; omitting it clears the note/);
+  assert.match(prompt, /list_important_vulnerabilities: list current vulnerable important items/);
+  assert.match(prompt, /Commands that reach you are ordinary messages: \/report, \/important, and \/forget/);
+  for (const obsolete of ["save_important", "upsert_important", "delete_important", "allow_weak", "masked username"]) {
     assert.equal(prompt.includes(obsolete), false, `prompt mentions obsolete ${obsolete}`);
   }
   assert.equal(prompt.includes("pwned_count"), false);
@@ -61,13 +70,28 @@ test("the local report prompt keeps the report format separate", async () => {
   assert.match(prompt.text, /• Strength: Weak/);
   assert.match(prompt.text, /• Age: 640 days/);
   assert.match(prompt.text, /• Recommendation: change/);
-  assert.match(prompt.text, /Age is context, not a finding by itself/);
-  assert.match(prompt.text, /Moderate, Weak, and VeryWeak strengths are findings/);
+  assert.match(prompt.text, /real Bitwarden username exactly as returned/);
+  assert.match(prompt.text, /An empty username stays empty/);
+  assert.match(prompt.text, /do not mask or trim the username/);
+  assert.match(prompt.text, /Age is context, not a vulnerability by itself/);
+  assert.match(prompt.text, /The MCP decides what qualifies as a vulnerability/);
   assert.match(prompt.text, /Ignore other items/);
   assert.match(prompt.text, /Do not report a pwned count/);
+  assert.match(prompt.text, /Explicitly call `list_important_vulnerabilities`/);
+  assert.match(prompt.text, /Apply any requested display filters to the results/);
+  assert.match(prompt.text, /The `vulnerabilities` array is the unique IDs of the current vulnerability set/);
+  assert.match(prompt.text, /opaque MCP item IDs only/);
+  assert.match(prompt.text, /never include notes, usernames, names, strengths, recommendations, age values, or other details/);
+  assert.match(prompt.text, /there are no tools to read or write it/);
+  assert.match(prompt.text, /Always produce the report; an unchanged set is not a reason to stay silent/);
+  assert.match(prompt.text, /When the agent supplies a `Current report memory \(JSON\)` context/);
+  assert.match(prompt.text, /exactly one JSON object with this shape/);
+  assert.match(prompt.text, /"report":"<the complete Markdown report as a JSON string>","memory":\{"vulnerabilities":\["opaque MCP item id"\]\}/);
+  assert.match(prompt.text, /use an empty array when there are no current vulnerabilities/);
+  assert.match(prompt.text, /When no `Current report memory \(JSON\)` context is supplied, return only the normal Markdown report/);
 });
 
-test("the system prompt adds no tools and no commands", () => {
+test("the system prompt keeps the command list", () => {
   assert.deepEqual(COMMANDS.map((command) => command.command), [
     "report",
     "sync",
@@ -84,11 +108,6 @@ test("the system prompt adds no tools and no commands", () => {
     "/important",
     "/report",
   ]);
-  const src = readFileSync(path.join(promptDirectory, "..", "important", "tools.ts"), "utf8");
-  for (const name of ["save_important", "list_important", "critical_findings"]) {
-    assert.match(src, new RegExp(`${name}: tool\\(`));
-  }
-  assert.equal((src.match(/: tool\(/g) ?? []).length, 3);
 });
 
 test("Langfuse prompt loads use the production text prompt and cache it", async () => {

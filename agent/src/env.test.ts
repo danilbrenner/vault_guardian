@@ -73,7 +73,6 @@ test("runtime dependencies include the bot, AI, cron, and data libraries", () =>
     "ai",
     "grammy",
     "node-cron",
-    "papaparse",
     "zod",
   ]);
   assert.equal(typeof devDeps["dotenv"], "string");
