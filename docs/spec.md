@@ -8,7 +8,7 @@ Vault Guardian is a personal agent that regularly analyzes a Bitwarden vault and
 
 ### v1 Scope
 
-- Stateless-ish MCP server (Go) that returns password metrics
+- MCP server (TypeScript on Node.js) that returns password metrics
 - Agent (Node.js) with persistent memory for important items
 - Telegram bot as the sole user interface (grammY, long polling)
 - Daily check + weekly report
@@ -21,7 +21,7 @@ Telegram (long polling)
         ↓
 Agent (Node.js) — long-running process
         ↓ HTTP (internal docker network only)
-MCP Server (Go) — metrics + cache
+MCP Server (TypeScript on Node.js) — metrics + cache
         ↓
 Bitwarden CLI
 ```
@@ -33,7 +33,7 @@ Bitwarden CLI
 - The agent uses grammY for Telegram and the Vercel AI SDK with the OpenAI provider for model calls (§4.6).
 - Both containers emit OpenTelemetry traces (§4.6). Export, when configured, is not published to the host.
 
-## 3. MCP Server (Go)
+## 3. MCP Server (TypeScript on Node.js)
 
 ### 3.1 Responsibilities
 

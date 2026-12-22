@@ -15,46 +15,22 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@v4
 
-      - name: Set up Go
-        uses: actions/setup-go@v5
-        with:
-          go-version-file: mcp/go.mod
-          cache-dependency-path: mcp/go.sum
-
-      - name: Set up just
-        uses: extractions/setup-just@v3
-
-      - name: Run MCP tests
-        run: just test-mcp
-
-      - name: Build MCP server
-        working-directory: mcp
-        run: go build -o /dev/null ./cmd/bw-mcp
-
-  mcp-typescript:
-    name: MCP TypeScript
-    runs-on: ubuntu-latest
-
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@v4
-
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
           node-version: "22.18"
           cache: npm
-          cache-dependency-path: mcp-ts/package-lock.json
+          cache-dependency-path: mcp/package-lock.json
 
       - name: Set up just
         uses: extractions/setup-just@v3
 
       - name: Install MCP dependencies
-        working-directory: mcp-ts
+        working-directory: mcp
         run: npm ci
 
-      - name: Run TypeScript MCP tests
-        run: just test-mcp-ts
+      - name: Run MCP tests
+        run: just test-mcp
 
   agent:
     name: Agent

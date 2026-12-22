@@ -64,11 +64,11 @@ The agent caches each fetched version for 60 seconds. It uses the bundled text w
 
 ## MCP server
 
-The MCP server uses Streamable HTTP at `http://localhost:8080/mcp` by default. Run it with `just run-mcp`, which sources `mcp/.env` in the same shell before starting the server. Copy `mcp/.env.example` to `mcp/.env` and set `BW_DATA_DIR` to a writable directory; otherwise bw falls back to `/var/lib/bw`. Set `MCP_ADDR` to change the listen address. Set `BW_DATA_DIR` and `BW_SECRETS_DIR` to override the default Bitwarden data (`/var/lib/bw`) and secret-file (`/run/secrets`) directories. To inspect a running server, use `just inspect-mcp`. The endpoint has no authentication, so keep it on a trusted network and do not expose it publicly.
+The MCP server uses Streamable HTTP at `http://localhost:8080/mcp` by default. For local development, use Node.js 22.18 or newer and run `npm ci` in `mcp/`. Copy `mcp/.env.example` to `mcp/.env`, then run `just run-mcp` from the repo root. It sources `mcp/.env` before starting the server. Set `MCP_ADDR` to change the listen address. `BW_DATA_DIR`, `BW_SECRETS_DIR`, and `IMPORTANT_DB` override the defaults `/var/lib/bw`, `/run/secrets`, and `/var/lib/important/important.db`. The MCP needs write access to the Bitwarden data directory and the SQLite database directory. To inspect a running server, use `just inspect-mcp`. The endpoint has no authentication, so keep it on a trusted network and do not expose it publicly.
 
 ## Docker Compose deployment
 
-The Compose deployment builds both application images locally. The MCP service owns the Bitwarden CLI data volume and reads the three Bitwarden credentials from Docker secret files. The agent has a separate persistent volume for its important-item CSV and has no access to the MCP data or secrets. Neither service publishes a port on the host.
+The Compose deployment builds both application images locally. The MCP service owns separate volumes for Bitwarden CLI data and its SQLite important-item database. It reads the three Bitwarden credentials from Docker secret files. The agent has its own volume for its conversation database and important-item CSV. Neither service publishes a port on the host.
 
 1. Copy `.env.example` to `.env` and fill in `TELEGRAM_BOT_TOKEN`, `ALLOWED_CHAT_ID`, `OPENAI_API_KEY`, and `OPENAI_MODEL`. The cron values are optional and default to 08:00 daily and 08:00 Monday.
 2. Create `secrets/bw_client_id`, `secrets/bw_client_secret`, and `secrets/bw_master_password`. Put one Bitwarden credential in each file. Keep these files private; the `secrets/` directory is git-ignored.
@@ -79,7 +79,7 @@ The Compose deployment builds both application images locally. The MCP service o
    docker compose up -d
    ```
 
-4. Check service logs with `docker compose logs -f agent mcp`; stop the deployment with `docker compose down`. Named volumes preserve the Bitwarden CLI data and important-item CSV across restarts. `docker compose down -v` removes those volumes and their data.
+4. Check service logs with `docker compose logs -f agent mcp`; stop the deployment with `docker compose down`. Named volumes preserve service data across restarts. `docker compose down -v` removes those volumes and their data.
 
 The services use a private Compose bridge with no published ports. They still need outbound network access: the MCP must reach Bitwarden, and the agent must reach Telegram and the configured OpenAI provider. Do not publish an MCP or inspector port.
 
