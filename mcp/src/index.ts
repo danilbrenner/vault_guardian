@@ -1,3 +1,4 @@
+import path from "node:path";
 import { SpanStatusCode } from "@opentelemetry/api";
 import { bitwardenCli } from "./bw/cli.ts";
 import { execRunner } from "./bw/runner.ts";
@@ -24,7 +25,8 @@ async function run() {
   let important: ImportantStore | undefined;
 
   try {
-    important = new ImportantStore(process.env.IMPORTANT_DB || "/var/lib/important/important.db");
+    const mcpDir = process.env.BW_MCP_DIR || "/var/lib/bw-mcp";
+    important = new ImportantStore(path.join(mcpDir, "bw-mcp.db"));
     const { http, close } = createMcpHttpServer(cache, important);
     process.once("SIGINT", onSignal);
     process.once("SIGTERM", onSignal);

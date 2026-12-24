@@ -63,8 +63,9 @@ test("AGENT_DATA_DIR selects the database directory under /var", () => {
   assert.equal(agentDataDir({}), DEFAULT_AGENT_DATA_DIR);
   assert.equal(agentDataDir({ AGENT_DATA_DIR: " /var/lib/custom/ " }), "/var/lib/custom");
   assert.equal(agentDataDir({ AGENT_DATA_DIR: "/private/var/lib/vault-guardian" }), "/private/var/lib/vault-guardian");
+  assert.equal(agentDataDir({ AGENT_DATA_DIR: " ./data " }), "data");
+  assert.equal(agentDataDir({ AGENT_DATA_DIR: "." }), ".");
   assert.throws(() => agentDataDir({ AGENT_DATA_DIR: "  " }), ConfigError);
-  assert.throws(() => agentDataDir({ AGENT_DATA_DIR: "." }), ConfigError);
   assert.throws(() => agentDataDir({ AGENT_DATA_DIR: "/srv/agent" }), ConfigError);
   assert.throws(() => agentDataDir({ AGENT_DATA_DIR: "/var/../etc" }), ConfigError);
   assert.equal(agentDataDir({ IMPORTANT_PATH: "important.csv" }), DEFAULT_AGENT_DATA_DIR);

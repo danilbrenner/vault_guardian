@@ -87,6 +87,8 @@ important.csv
 *.findings
 vault-guardian.db
 vault-guardian.db-*
+bw-mcp.db
+bw-mcp.db-*
 
 # Environment files
 .env

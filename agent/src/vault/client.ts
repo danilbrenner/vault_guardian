@@ -126,6 +126,9 @@ async function connectStreamableHttp(config: VaultConnectConfig): Promise<VaultS
   return holdVaultClient(async () => {
     const client = await createMCPClient({
       ...config,
+      // This MCP server uses the legacy stateful Streamable HTTP lifecycle.
+      // Modern protocol discovery opts out of the session ID it requires.
+      protocolVersionDiscovery: false,
       transport: {
         ...config.transport,
         fetch: tracedFetch,
@@ -263,6 +266,7 @@ function isDeadSession(err: unknown, depth = 0): boolean {
   const message = err instanceof Error ? err.message : "";
   if (message.includes("invalid during session initialization")) return true;
   if (message.includes("session not found") || message.includes("session expired")) return true;
+  if (isServerNotInitialized(err)) return true;
   if (statusOf(err) === 404) return true;
   if (typeof err !== "object") return false;
   if ("cause" in err && isDeadSession(err.cause, depth + 1)) return true;
@@ -270,6 +274,25 @@ function isDeadSession(err: unknown, depth = 0): boolean {
     return err.errors.some((item) => isDeadSession(item, depth + 1));
   }
   return false;
+}
+
+function isServerNotInitialized(err: unknown): boolean {
+  if (!MCPClientError.isInstance(err) || typeof err.responseBody !== "string") return false;
+  try {
+    const body: unknown = JSON.parse(err.responseBody);
+    return (
+      typeof body === "object" &&
+      body !== null &&
+      "error" in body &&
+      typeof body.error === "object" &&
+      body.error !== null &&
+      "message" in body.error &&
+      typeof body.error.message === "string" &&
+      body.error.message.includes("Server not initialized")
+    );
+  } catch {
+    return false;
+  }
 }
 
 function statusOf(err: unknown): number | undefined {

@@ -74,14 +74,14 @@ test("a login id and username are not trimmed", () => {
 
 test("bw status turns null identity fields into empty strings", () => {
   assert.deepEqual(parseStatus({
-    serverUrl: "https://bitwarden.example.com",
+    serverUrl: null,
     lastSync: null,
     userEmail: null,
     userId: null,
     status: "unauthenticated",
     password: "nope",
   }), {
-    serverUrl: "https://bitwarden.example.com",
+    serverUrl: "",
     lastSync: "",
     userEmail: "",
     userId: "",
@@ -95,7 +95,7 @@ test("bw status turns null identity fields into empty strings", () => {
     status: "",
   });
   assert.equal(parseStatus({ status: "locked", userId: "user-1" }).userId, "user-1");
-  assert.throws(() => parseStatus({ serverUrl: null, status: "locked" }));
+  assert.throws(() => parseStatus({ serverUrl: 42, status: "locked" }));
   assert.throws(() => parseStatus({ status: null }));
 });
 

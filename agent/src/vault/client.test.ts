@@ -212,6 +212,44 @@ test("a dead MCP session reconnects once and a recovered call keeps the log", as
   }
 });
 
+test("a server-not-initialized response after MCP restart reconnects once", async () => {
+  const original = console.error;
+  console.error = () => {};
+  let opens = 0;
+  const closed: number[] = [];
+  const session = holdVaultClient(async () => {
+    const generation = ++opens;
+    return {
+      tools: async () => ({}) as ToolSet,
+      callTool: async () => {
+        if (generation === 1) {
+          throw new MCPClientError({
+            message: "MCP HTTP Transport Error: POSTing to endpoint (HTTP 400)",
+            statusCode: 400,
+            responseBody: JSON.stringify({
+              jsonrpc: "2.0",
+              error: { code: -32000, message: "Bad Request: Server not initialized" },
+              id: null,
+            }),
+          });
+        }
+        return { structuredContent: { synced_at: "2026-01-01T00:00:00Z", items_count: 1 } };
+      },
+      close: async () => { closed.push(generation); },
+    };
+  });
+  try {
+    assert.deepEqual(await session.sync(), {
+      synced_at: "2026-01-01T00:00:00Z",
+      items_count: 1,
+    });
+    assert.equal(opens, 2);
+    assert.deepEqual(closed, [1]);
+  } finally {
+    console.error = original;
+  }
+});
+
 test("overlapping dead sessions share one reconnect", async () => {
   const original = console.error;
   console.error = () => {};

@@ -10,7 +10,7 @@ COPY package.json package-lock.json ./
 RUN npm ci --omit=dev && npm cache clean --force
 
 COPY src ./src
-RUN install -d -o node -g node /var/lib/bw /var/lib/important
+RUN install -d -o node -g node /var/lib/bw /var/lib/bw-mcp
 
 USER node
 ENTRYPOINT ["node", "src/index.ts"]

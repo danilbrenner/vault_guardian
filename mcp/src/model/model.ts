@@ -26,7 +26,7 @@ export type Strength = z.infer<typeof loginSchema.shape.strength>;
 const emptyText = z.string().nullable().optional().transform((value) => value ?? "");
 
 const statusSchema = z.object({
-  serverUrl: z.string().optional().default(""),
+  serverUrl: emptyText,
   lastSync: emptyText,
   userEmail: emptyText,
   userId: emptyText,
@@ -60,8 +60,7 @@ export function publicLogin(value: unknown): Login {
   };
 }
 
-// bw status JSON. A missing or null userId, userEmail, or lastSync is an empty string.
-// A null serverUrl or status is invalid. Unknown fields are dropped.
+// bw status JSON. Missing or null text fields are empty strings. Unknown fields are dropped.
 export function parseStatus(value: unknown): Status {
   return statusSchema.parse(value);
 }

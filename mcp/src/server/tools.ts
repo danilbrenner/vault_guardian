@@ -2,8 +2,10 @@ import type { Context } from "@opentelemetry/api";
 import { z } from "zod";
 import type { VaultCache } from "../cache/cache.ts";
 import type { ImportantStore } from "../important/important-store.ts";
+import { BwCommandError, BwOutputError } from "../bw/cli.ts";
 import { importantIdSchema, type Login } from "../model/model.ts";
 import { filterLogins, findDuplicateGroups } from "./filters.ts";
+import { recordToolFailure } from "../telemetry/telemetry.ts";
 
 const nullableText = z.union([z.null(), z.string()]);
 const integer = z.number().refine(Number.isInteger).meta({ type: "integer" });
@@ -32,9 +34,23 @@ const listImportantArgs = z.strictObject({
 });
 const importantId = importantIdSchema.describe("Bitwarden item id");
 
-type ToolContext = { signal: AbortSignal; parent: Context };
+type ToolContext = { signal: AbortSignal; parent: Context; logToolFailure: ToolFailureLogger };
 type ImportantLogin = Login & { note: string };
 type VulnerableStrength = Extract<Login["strength"], "Moderate" | "Weak" | "VeryWeak">;
+export type ToolFailureFields = {
+  tool: string;
+  error_type: "BwCommandError" | "BwOutputError" | "Error" | "UnknownError";
+  trace_id?: string;
+  bw_command?: string;
+  bw_failure?: "exit" | "runner" | "output";
+  bw_exit_code?: number;
+  bw_output_failure?: "invalid_json" | "invalid_shape";
+  bw_output_fields?: string[];
+  bw_output_issue_codes?: string[];
+  bw_status_output?: string;
+  stack?: string;
+};
+export type ToolFailureLogger = (fields: ToolFailureFields) => void;
 
 export function vaultTools(cache: VaultCache, important: ImportantStore) {
   return [
@@ -153,10 +169,47 @@ function tool<Input extends z.ZodType, Output extends z.ZodType>(
         };
       } catch (error) {
         // CLI stderr, model validation errors, and vault fields stay internal.
+        if (!(error instanceof ToolError)) {
+          const fields: ToolFailureFields = {
+            tool: name,
+            error_type: error instanceof BwCommandError
+              ? "BwCommandError"
+              : error instanceof BwOutputError
+                ? "BwOutputError"
+                : error instanceof Error ? "Error" : "UnknownError",
+          };
+          const stack = errorStack(error);
+          if (stack) fields.stack = stack;
+          const traceId = recordToolFailure(context.parent);
+          if (traceId) fields.trace_id = traceId;
+          if (error instanceof BwCommandError) {
+            fields.bw_command = error.command;
+            fields.bw_failure = error.failure;
+            if (error.exitCode !== undefined) fields.bw_exit_code = error.exitCode;
+          } else if (error instanceof BwOutputError) {
+            fields.bw_command = error.command;
+            fields.bw_failure = "output";
+            fields.bw_output_failure = error.failure;
+            if (error.fields.length > 0) fields.bw_output_fields = error.fields;
+            if (error.issueCodes.length > 0) fields.bw_output_issue_codes = error.issueCodes;
+            if (error.safeOutput !== undefined) fields.bw_status_output = error.safeOutput;
+          }
+          context.logToolFailure(fields);
+        }
         return toolError(error instanceof ToolError ? error.message : `${name} failed`);
       }
     },
   };
+}
+
+function errorStack(error: unknown): string | undefined {
+  if (!(error instanceof Error) || !error.stack) return undefined;
+  const frames = error.stack
+    .split("\n")
+    .slice(1)
+    .filter((line) => /^\s+at /.test(line))
+    .slice(0, 8);
+  return frames.length > 0 ? frames.join("\n") : undefined;
 }
 
 function wireSchema(schema: z.ZodType) {

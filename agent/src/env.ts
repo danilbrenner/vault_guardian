@@ -70,6 +70,7 @@ export function agentDataDir(env: NodeJS.ProcessEnv): string {
   const trimmed = configured.trim();
   if (trimmed === "") throw new ConfigError("AGENT_DATA_DIR is empty");
   const dir = normalizeDir(trimmed);
+  if (!path.isAbsolute(dir)) return dir;
   if (!isVarDir(dir)) throw new ConfigError("AGENT_DATA_DIR must be a directory under /var");
   return dir;
 }

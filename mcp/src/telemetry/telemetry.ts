@@ -65,8 +65,16 @@ export async function traceRefresh<T>(
 }
 
 export function recordCommunicationFailure(parent: Context): string {
-  const span = trace.getTracer(tracerName).startSpan("mcp.session", {}, parent);
-  span.setStatus({ code: SpanStatusCode.ERROR, message: "MCP communication failed" });
+  return recordFailure(parent, "mcp.session", "MCP communication failed");
+}
+
+export function recordToolFailure(parent: Context): string {
+  return recordFailure(parent, "mcp.tool", "MCP tool failed");
+}
+
+function recordFailure(parent: Context, name: string, message: string): string {
+  const span = trace.getTracer(tracerName).startSpan(name, {}, parent);
+  span.setStatus({ code: SpanStatusCode.ERROR, message });
   const traceId = span.spanContext().traceId;
   span.end();
   return /^[0-9a-f]{32}$/.test(traceId) && !/^0+$/.test(traceId) ? traceId : "";

@@ -9,7 +9,7 @@ import { CallToolRequestSchema, ErrorCode, ListToolsRequestSchema, McpError } fr
 import type { VaultCache } from "../cache/cache.ts";
 import type { ImportantStore } from "../important/important-store.ts";
 import { recordCommunicationFailure, requestContext } from "../telemetry/telemetry.ts";
-import { vaultTools } from "./tools.ts";
+import { vaultTools, type ToolFailureLogger } from "./tools.ts";
 
 export const mcpPath = "/mcp";
 
@@ -21,6 +21,7 @@ export function createMcpHttpServer(
   cache: VaultCache,
   important: ImportantStore,
   logSessionFailure = (fields: SessionFailure) => console.error("mcp: communication failed", fields),
+  logToolFailure: ToolFailureLogger = (fields) => console.error("mcp: tool failed", fields),
 ) {
   const tools = vaultTools(cache, important);
   const sessions = new Map<string, StreamableHTTPServerTransport>();
@@ -72,6 +73,7 @@ export function createMcpHttpServer(
       return tool.call(request.params.arguments ?? {}, {
         parent: exchange.parent,
         signal: AbortSignal.any([signal, exchange.signal, shutdown.signal]),
+        logToolFailure,
       });
     });
     return { mcp, transport };

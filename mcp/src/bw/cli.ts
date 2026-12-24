@@ -18,6 +18,52 @@ export type BitwardenCli = {
   status(signal: AbortSignal | undefined): Promise<Status>;
 };
 
+export type BwCommand = "status" | "login" | "unlock" | "sync" | "list folders" | "list items" | "lock";
+export type BwFailureKind = "exit" | "runner";
+export type BwOutputFailure = "invalid_json" | "invalid_shape";
+
+export class BwCommandError extends Error {
+  readonly command: BwCommand | "other";
+  readonly failure: BwFailureKind;
+  readonly exitCode?: number;
+
+  constructor(
+    message: string,
+    command: BwCommand | "other",
+    failure: BwFailureKind,
+    exitCode?: number,
+  ) {
+    super(message);
+    this.name = "BwCommandError";
+    this.command = command;
+    this.failure = failure;
+    this.exitCode = exitCode;
+  }
+}
+
+export class BwOutputError extends Error {
+  readonly command: BwCommand | "other";
+  readonly failure: BwOutputFailure;
+  readonly fields: string[];
+  readonly issueCodes: string[];
+  readonly safeOutput?: string;
+
+  constructor(
+    message: string,
+    command: BwCommand | "other",
+    failure: BwOutputFailure,
+    details: { fields?: string[]; issueCodes?: string[]; safeOutput?: string } = {},
+  ) {
+    super(message);
+    this.name = "BwOutputError";
+    this.command = command;
+    this.failure = failure;
+    this.fields = details.fields ?? [];
+    this.issueCodes = details.issueCodes ?? [];
+    this.safeOutput = details.safeOutput;
+  }
+}
+
 export function bitwardenCli(runner: BwRunner | null, dataDir: string): BitwardenCli {
   let session: Uint8Array | null = null;
   let userId = "";
@@ -41,11 +87,11 @@ export function bitwardenCli(runner: BwRunner | null, dataDir: string): Bitwarde
       } catch (err) {
         if (err instanceof ExitError) err.stdout.fill(0);
         const stderr = err instanceof ExitError ? err.stderr : new Uint8Array();
-        throw commandError(args, err, stderr);
+        throw commandError(args, err, stderr, err instanceof ExitError ? err.exitCode : undefined);
       }
       if (result.exitCode !== 0) {
         result.stdout.fill(0);
-        throw commandError(args, new ExitError(result.exitCode), result.stderr);
+        throw commandError(args, new ExitError(result.exitCode), result.stderr, result.exitCode);
       }
       return result.stdout;
     } finally {
@@ -376,18 +422,79 @@ function optionalString(record: Record<string, unknown>, key: string): string | 
 }
 
 function parseJson<T>(stdout: Uint8Array, args: string[], parse: (value: unknown) => T): T {
+  const command = bwCommand(args);
   let value: unknown;
   try {
     value = JSON.parse(Buffer.from(stdout).toString("utf8"));
   } catch {
-    throw new Error(`bw ${args.join(" ")}: parse json`);
+    const safeOutput = command === "status" ? `invalid JSON (${stdout.byteLength} bytes)` : undefined;
+    throw new BwOutputError(`bw ${args.join(" ")}: parse json`, command, "invalid_json", { safeOutput });
   }
   try {
     return parse(value);
   } catch (err) {
     const detail = err instanceof Error ? err.message : String(err);
-    throw new Error(`bw ${args.join(" ")}: ${detail}`);
+    const issues = validationIssues(err, command);
+    if (command === "status") issues.safeOutput = safeStatusOutput(value);
+    throw new BwOutputError(`bw ${args.join(" ")}: ${detail}`, command, "invalid_shape", issues);
   }
+}
+
+const statusFields = new Set(["serverUrl", "lastSync", "userEmail", "userId", "status"]);
+const knownStatusValues = new Set(["locked", "unlocked", "unauthenticated"]);
+
+function validationIssues(
+  error: unknown,
+  command: BwCommand | "other",
+): { fields: string[]; issueCodes: string[]; safeOutput?: string } {
+  if (
+    typeof error !== "object" ||
+    error === null ||
+    !("issues" in error) ||
+    !Array.isArray(error.issues)
+  ) {
+    return { fields: [], issueCodes: [] };
+  }
+  const allowedFields = command === "status" ? statusFields : new Set<string>();
+  const fields = new Set<string>();
+  const issueCodes = new Set<string>();
+  for (const issue of error.issues) {
+    if (typeof issue !== "object" || issue === null) continue;
+    if ("path" in issue && Array.isArray(issue.path)) {
+      const field = issue.path.map(String).join(".");
+      if (allowedFields.has(field)) fields.add(field);
+    }
+    if ("code" in issue && typeof issue.code === "string") issueCodes.add(issue.code);
+  }
+  return { fields: [...fields].sort(), issueCodes: [...issueCodes].sort() };
+}
+
+function safeStatusOutput(value: unknown): string {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    return JSON.stringify({ output_type: jsonType(value) });
+  }
+  const record = value as Record<string, unknown>;
+  const output: Record<string, string> = {};
+  for (const field of statusFields) {
+    if (!Object.hasOwn(record, field)) continue;
+    const fieldValue = record[field];
+    if (field === "userEmail" || field === "userId" || field === "serverUrl") {
+      output[field] = fieldValue === null ? "null" : `<redacted:${jsonType(fieldValue)}>`;
+    } else if (field === "status" && typeof fieldValue === "string" && knownStatusValues.has(fieldValue)) {
+      output[field] = fieldValue;
+    } else {
+      output[field] = jsonType(fieldValue);
+    }
+  }
+  const unknownFieldCount = Object.keys(record).filter((field) => !statusFields.has(field)).length;
+  if (unknownFieldCount > 0) output.other_field_count = String(unknownFieldCount);
+  return JSON.stringify(output);
+}
+
+function jsonType(value: unknown): string {
+  if (value === null) return "null";
+  if (Array.isArray(value)) return "array";
+  return typeof value;
 }
 
 function sessionKey(stdout: Uint8Array): Uint8Array {
@@ -419,11 +526,32 @@ function envPair(key: string, value: Uint8Array): string {
   return `${key}=${Buffer.from(value).toString("utf8")}`;
 }
 
-function commandError(args: string[], err: unknown, stderr: Uint8Array): Error {
+function commandError(args: string[], err: unknown, stderr: Uint8Array, exitCode?: number): Error {
   const detail = stderrText(stderr);
   const message = err instanceof Error ? err.message : String(err);
   const head = `bw ${args.join(" ")}`;
-  return new Error(detail === "" ? `${head}: ${message}` : `${head}: ${message}: ${detail}`);
+  return new BwCommandError(
+    detail === "" ? `${head}: ${message}` : `${head}: ${message}: ${detail}`,
+    bwCommand(args),
+    exitCode === undefined ? "runner" : "exit",
+    exitCode,
+  );
+}
+
+function bwCommand(args: string[]): BwCommand | "other" {
+  const command = args[0] === "list" ? `${args[0]} ${args[1] ?? ""}` : args[0];
+  switch (command) {
+    case "status":
+    case "login":
+    case "unlock":
+    case "sync":
+    case "list folders":
+    case "list items":
+    case "lock":
+      return command;
+    default:
+      return "other";
+  }
 }
 
 function stderrText(stderr: Uint8Array): string {

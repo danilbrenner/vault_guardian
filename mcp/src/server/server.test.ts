@@ -14,7 +14,10 @@ const encoder = new TextEncoder();
 async function fixture(t: TestContext) {
   const calls: string[] = [];
   const logs: unknown[] = [];
+  const toolLogs: unknown[] = [];
   let failRead = false;
+  let failStatus = false;
+  let badStatusShape = false;
   const login = { username: " login@example.test ", password: "test-vault-password", totp: "test-totp" };
   const items = ["one", "two"].map((id) => ({
     id, name: `Vault item ${id}`, type: 1, creationDate: now, login,
@@ -35,6 +38,20 @@ async function fixture(t: TestContext) {
       const command = args.join(" ");
       calls.push(command);
       assert.ok(commands.has(command), command);
+      if (badStatusShape && command === "status") {
+        return {
+          stdout: encoder.encode(JSON.stringify({ status: 42, userEmail: "test-private-email" })),
+          stderr: new Uint8Array(),
+          exitCode: 0,
+        };
+      }
+      if (failStatus && command === "status") {
+        return {
+          stdout: encoder.encode("test-vault-password"),
+          stderr: encoder.encode("test-session-token test-private-email"),
+          exitCode: 42,
+        };
+      }
       if (failRead && command === "list items") {
         return { stdout: encoder.encode("test-vault-password"), stderr: encoder.encode("test-session-token"), exitCode: 1 };
       }
@@ -47,7 +64,12 @@ async function fixture(t: TestContext) {
     loadClientSecret: () => encoder.encode("test-client-secret"),
   }, () => new Date(now));
   const important = new ImportantStore(":memory:");
-  const server = createMcpHttpServer(cache, important, (fields) => logs.push(fields));
+  const server = createMcpHttpServer(
+    cache,
+    important,
+    (fields) => logs.push(fields),
+    (fields) => toolLogs.push(fields),
+  );
   t.after(async () => {
     try {
       await server.close();
@@ -95,8 +117,10 @@ async function fixture(t: TestContext) {
     };
   }
   return {
-    base, calls, logs, headers, initialize, rpc, important, connectTools,
+    base, calls, logs, toolLogs, headers, initialize, rpc, important, connectTools,
     setReadFailure: (fail: boolean) => { failRead = fail; },
+    setStatusFailure: (fail: boolean) => { failStatus = fail; },
+    setBadStatusShape: (bad: boolean) => { badStatusShape = bad; },
     setItems: (ids: string[]) => {
       selectedIds = new Set(ids);
       updateReadItems();
@@ -304,6 +328,86 @@ test("session diagnostics contain only status, trace id, and a known initializat
     { status: 200, trace_id: "1234567890abcdef1234567890abcdef", method: "tools/call" },
     { status: 404, trace_id: "1234567890abcdef1234567890abcdef" },
   ]);
+});
+
+test("Bitwarden command failures log safe command metadata and the request trace id", async (t) => {
+  const { connectTools, toolLogs, setStatusFailure } = await fixture(t);
+  const call = await connectTools();
+  setStatusFailure(true);
+
+  const failure = await call("cache_status");
+  assert.equal(failure.isError, true);
+  assert.deepEqual(failure.content, [{ type: "text", text: "cache_status failed" }]);
+  assert.equal(toolLogs.length, 1);
+  const { stack, ...loggedFailure } = toolLogs[0] as {
+    tool: string;
+    error_type: string;
+    trace_id: string;
+    bw_command: string;
+    bw_failure: string;
+    bw_exit_code: number;
+    stack: string;
+  };
+  assert.match(stack, /cache\.ts/);
+  assert.deepEqual(loggedFailure, {
+    tool: "cache_status",
+    error_type: "BwCommandError",
+    trace_id: "1234567890abcdef1234567890abcdef",
+    bw_command: "status",
+    bw_failure: "exit",
+    bw_exit_code: 42,
+  });
+  assert.equal(stack.includes("test-session-token"), false);
+  assert.equal(stack.includes("test-private-email"), false);
+  assert.equal(stack.includes("test-vault-password"), false);
+  assert.equal(JSON.stringify(toolLogs).includes("test-session-token"), false);
+  assert.equal(JSON.stringify(toolLogs).includes("test-private-email"), false);
+  assert.equal(JSON.stringify(toolLogs).includes("test-vault-password"), false);
+});
+
+test("Bitwarden status shape failures log only safe validation paths and issue codes", async (t) => {
+  const { connectTools, toolLogs, setBadStatusShape } = await fixture(t);
+  const call = await connectTools();
+  setBadStatusShape(true);
+
+  const failure = await call("cache_status");
+  assert.equal(failure.isError, true);
+  assert.equal(toolLogs.length, 1);
+  const logged = toolLogs[0] as {
+    tool: string;
+    error_type: string;
+    trace_id: string;
+    bw_command: string;
+    bw_failure: string;
+    bw_output_failure: string;
+    bw_output_fields: string[];
+    bw_output_issue_codes: string[];
+    bw_status_output: string;
+    stack: string;
+  };
+  assert.deepEqual({
+    tool: logged.tool,
+    error_type: logged.error_type,
+    trace_id: logged.trace_id,
+    bw_command: logged.bw_command,
+    bw_failure: logged.bw_failure,
+    bw_output_failure: logged.bw_output_failure,
+    bw_output_fields: logged.bw_output_fields,
+    bw_output_issue_codes: logged.bw_output_issue_codes,
+    bw_status_output: logged.bw_status_output,
+  }, {
+    tool: "cache_status",
+    error_type: "BwOutputError",
+    trace_id: "1234567890abcdef1234567890abcdef",
+    bw_command: "status",
+    bw_failure: "output",
+    bw_output_failure: "invalid_shape",
+    bw_output_fields: ["status"],
+    bw_output_issue_codes: ["invalid_type"],
+    bw_status_output: "{\"userEmail\":\"<redacted:string>\",\"status\":\"number\"}",
+  });
+  assert.equal(JSON.stringify(toolLogs).includes("test-private-email"), false);
+  assert.equal(JSON.stringify(toolLogs).includes("42"), false);
 });
 
 test("shutdown is clean if HTTP has not finished listening", async (t) => {
