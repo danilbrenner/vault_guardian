@@ -43,8 +43,6 @@ test("the command menu is the spec list plus start and help", async () => {
     "report",
     "sync",
     "status",
-    "important",
-    "forget",
     "start",
     "help",
   ]);

@@ -52,7 +52,9 @@ test("the general system prompt describes the tools and never requests a passwor
   assert.match(prompt, /These tools each take one id/);
   assert.match(prompt, /Supplying a note replaces the saved note; omitting it clears the note/);
   assert.match(prompt, /list_important_vulnerabilities: list current vulnerable important items/);
-  assert.match(prompt, /Commands that reach you are ordinary messages: \/report, \/important, and \/forget/);
+  assert.match(prompt, /When the user asks to mark an item as important or remove it from important/);
+  assert.equal(prompt.includes("/important"), false);
+  assert.equal(prompt.includes("/forget"), false);
   for (const obsolete of ["save_important", "upsert_important", "delete_important", "allow_weak", "masked username"]) {
     assert.equal(prompt.includes(obsolete), false, `prompt mentions obsolete ${obsolete}`);
   }
@@ -91,21 +93,17 @@ test("the local report prompt keeps the report format separate", async () => {
   assert.match(prompt.text, /When no `Current report memory \(JSON\)` context is supplied, return only the normal Markdown report/);
 });
 
-test("the system prompt keeps the command list", () => {
+test("the command menu and system prompt omit important-item slash commands", () => {
   assert.deepEqual(COMMANDS.map((command) => command.command), [
     "report",
     "sync",
     "status",
-    "important",
-    "forget",
     "start",
     "help",
   ]);
   const prompt = SYSTEM_PROMPT_FALLBACK;
   const mentioned = prompt.match(/\/[a-z]+/g) ?? [];
   assert.deepEqual([...new Set(mentioned)].sort(), [
-    "/forget",
-    "/important",
     "/report",
   ]);
 });

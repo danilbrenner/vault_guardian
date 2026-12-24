@@ -251,11 +251,9 @@ Important-item marks and their optional notes are stored in the MCP's SQLite dat
 | `/report`        | Full report focused on important items            |
 | `/sync`          | Force MCP cache refresh                          |
 | `/status`        | Show MCP cache status                            |
-| `/important`     | Mark items as important                            |
-| `/forget`        | Remove items from important                       |
 | Free-form text   | Natural language questions about the vault       |
 
-`/help`, `/start`, `/sync`, and `/status` are answered without a model call, and those turns are stored so a reply to one sees that path. `/start` is the same text as `/help`. `/sync` is one `force_sync`. `/status` is one `cache_status` and does not sync. There is still no grammY command handler. `/important`, `/forget`, and free-form text go to the model as ordinary messages. For `/important` and `/forget`, the model resolves item names to ids and uses the one-id MCP tools. Exact `/report` and scheduled reports always generate and send a report. The model explicitly calls `list_important_vulnerabilities`, which returns `{ "items": [...] }` in the same shape as `list_important`; it honors filters requested by the user. The agent does not prefetch or override this current report data. The model compares current IDs with supplied report memory only to describe changes, never to gate or suppress a report.
+`/help`, `/start`, `/sync`, and `/status` are answered without a model call, and those turns are stored so a reply to one sees that path. `/start` is the same text as `/help`. `/sync` is one `force_sync`. `/status` is one `cache_status` and does not sync. There is still no grammY command handler. Free-form text goes to the model as ordinary messages, including natural-language requests to mark or remove important items; the model resolves item names to ids and uses the one-id MCP tools. Exact `/report` and scheduled reports always generate and send a report. The model explicitly calls `list_important_vulnerabilities`, which returns `{ "items": [...] }` in the same shape as `list_important`; it honors filters requested by the user. The agent does not prefetch or override this current report data. The model compares current IDs with supplied report memory only to describe changes, never to gate or suppress a report.
 
 ### 4.4 Report Format
 

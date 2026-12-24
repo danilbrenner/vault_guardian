@@ -15,8 +15,6 @@ export const HELP_TEXT = [
   "/report — report on important items",
   "/sync — refresh the vault cache",
   "/status — show cache status",
-  "/important — mark items as important",
-  "/forget — remove items from important",
   "/start — show this message",
   "/help — show this message",
   "",
