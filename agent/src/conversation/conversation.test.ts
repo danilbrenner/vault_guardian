@@ -4,7 +4,6 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
-import { DatabaseSync } from "node:sqlite";
 
 import type { BotFullInfo, Update } from "grammy/types";
 
@@ -38,7 +37,7 @@ test("the database and its directory are private to this user", async () => {
   const data = path.join(dir, "data");
   mkdirSync(data, { mode: 0o755 });
   const file = path.join(data, "vault-guardian.db");
-  const db = openDatabase(file, 42);
+  const db = openDatabase(file);
   const store = openConversation(db, 42);
   try {
     assert.equal(statSync(data).mode & 0o777, 0o700);
@@ -52,14 +51,14 @@ test("the database and its directory are private to this user", async () => {
 test("message ids from another chat do not collide or leak", async () => {
   const dir = await mkdtemp(path.join(tmpdir(), "vault-guardian-chats-"));
   const file = path.join(dir, "vault-guardian.db");
-  const firstDb = openDatabase(file, 42);
+  const firstDb = openDatabase(file);
   const first = openConversation(firstDb, 42);
   try {
     first.insert(row(1, null, "user", "secret from the old chat"));
   } finally {
     firstDb.close();
   }
-  const secondDb = openDatabase(file, 99);
+  const secondDb = openDatabase(file);
   const second = openConversation(secondDb, 99);
   try {
     assert.deepEqual(second.list(), []);
@@ -70,53 +69,12 @@ test("message ids from another chat do not collide or leak", async () => {
   } finally {
     secondDb.close();
   }
-  const againDb = openDatabase(file, 42);
+  const againDb = openDatabase(file);
   const again = openConversation(againDb, 42);
   try {
     assert.deepEqual(again.chain(1).map((item) => item.message), ["secret from the old chat"]);
   } finally {
     againDb.close();
-    await rm(dir, { recursive: true, force: true });
-  }
-});
-
-test("an unscoped database is attributed to the chat that opens it", async () => {
-  const dir = await mkdtemp(path.join(tmpdir(), "vault-guardian-migrate-"));
-  const file = path.join(dir, "vault-guardian.db");
-  const legacy = new DatabaseSync(file);
-  legacy.exec(`
-    CREATE TABLE messages (
-      message_id INTEGER PRIMARY KEY,
-      reply_to_id INTEGER,
-      role TEXT NOT NULL,
-      message TEXT NOT NULL,
-      received_at TEXT NOT NULL
-    )
-  `);
-  legacy.prepare("INSERT INTO messages (message_id, reply_to_id, role, message, received_at) VALUES (?, ?, ?, ?, ?)").run(
-    1,
-    null,
-    "user",
-    "old secret",
-    "2026-12-12T00:00:00.000Z",
-  );
-  legacy.close();
-  const ownerDb = openDatabase(file, 42);
-  const owner = openConversation(ownerDb, 42);
-  try {
-    assert.deepEqual(owner.chain(1).map((item) => item.message), ["old secret"]);
-  } finally {
-    ownerDb.close();
-  }
-  const otherDb = openDatabase(file, 7);
-  const other = openConversation(otherDb, 7);
-  try {
-    assert.deepEqual(other.chain(1), []);
-    assert.equal(JSON.stringify(other.list()).includes("old secret"), false);
-    other.insert(row(1, null, "user", "other chat"));
-    assert.deepEqual(other.chain(1).map((item) => item.message), ["other chat"]);
-  } finally {
-    otherDb.close();
     await rm(dir, { recursive: true, force: true });
   }
 });
@@ -240,7 +198,8 @@ test("a completed turn is not repeated and a stored reply is sent without anothe
     let calls = 0;
     const bot = createBot("123:test", {
       allowedChatId: 42,
-      reply: async () => {
+      reply: async (_text, _prior, draft) => {
+        if (draft) return draft.text;
         calls += 1;
         return "from the model";
       },
@@ -453,14 +412,13 @@ test("a sent report is stored without its prompt or a parent", async () => {
       chatId: 42,
       daily: "0 8 * * *",
       weekly: "0 8 * * 1",
-      report: {
-        generate: async (text) => {
-          prompts.push(text);
-          return { report: "1. GitHub (d***l@gmail.com) is weak.", memory: { vulnerabilities: [] } };
-        },
-        recordSent: (report) => {
-          events.push(`record:${report.report}`);
-        },
+      answer: async (text) => {
+        prompts.push(text);
+        const reply = "1. GitHub (d***l@gmail.com) is weak.";
+        return {
+          text: reply,
+          accepted() { events.push(`record:${reply}`); },
+        };
       },
       rememberSent: (messageId, text) => {
         store.recordReport(messageId, text, "2026-12-12T08:00:00.000Z");
@@ -508,13 +466,10 @@ test("the next turn waits, including a scheduled report", async () => {
     chatId: 42,
     daily: "0 8 * * *",
     weekly: "0 8 * * 1",
-    report: {
-      generate: async () => {
-        weeklyStarted = true;
-        await gate;
-        return { report: "report", memory: { vulnerabilities: [] } };
-      },
-      recordSent: () => {},
+    answer: async () => {
+      weeklyStarted = true;
+      await gate;
+      return { text: "report", accepted() {} };
     },
     queue,
     schedule: (expression, run) => {
@@ -610,7 +565,7 @@ async function tempStore(
   now?: () => string,
 ): Promise<{ store: ConversationStore; cleanup: () => Promise<void> }> {
   const dir = await mkdtemp(path.join(tmpdir(), "vault-guardian-chains-"));
-  const db = openDatabase(path.join(dir, "vault-guardian.db"), 42);
+  const db = openDatabase(path.join(dir, "vault-guardian.db"));
   const store = openConversation(db, 42, now);
   return {
     store,

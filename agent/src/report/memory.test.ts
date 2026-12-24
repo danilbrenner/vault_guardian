@@ -11,7 +11,7 @@ test("report memory replaces the entire saved state and persists across restarts
   const dir = await mkdtemp(path.join(tmpdir(), "vault-guardian-memory-"));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const file = agentDbPath(dir);
-  const db = openDatabase(file, 42);
+  const db = openDatabase(file);
   try {
     const memory = openReportMemory(db, () => "2026-12-24T08:00:00.000Z");
     assert.deepEqual(memory.read(), { vulnerabilities: [] });
@@ -28,14 +28,10 @@ test("report memory replaces the entire saved state and persists across restarts
     db.close();
   }
 
-  const reopened = openDatabase(file, 42);
+  const reopened = openDatabase(file);
   try {
     const memory = openReportMemory(reopened);
     assert.deepEqual(memory.read(), { vulnerabilities: ["new"] });
-    reopened.exec("UPDATE report_memory SET is_deleted = 1 WHERE key = 'state'");
-    assert.deepEqual(memory.read(), { vulnerabilities: [] });
-    memory.replace({ vulnerabilities: ["current"] });
-    assert.deepEqual(memory.read(), { vulnerabilities: ["current"] });
   } finally {
     reopened.close();
   }

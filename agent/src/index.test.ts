@@ -11,7 +11,7 @@ import type { BotFullInfo, Update } from "grammy/types";
 import type { ReplyRequest } from "./agent/reply.ts";
 import { DAILY_PROMPT } from "./schedule/schedule.ts";
 import { ConfigError } from "./env.ts";
-import { HELP_TEXT } from "./agent/reply.ts";
+import { HELP_TEXT } from "./agent/messages.ts";
 import { main } from "./app.ts";
 import type { DropLog } from "./telegram/allowlist.ts";
 import { createBot } from "./telegram/telegram.ts";

@@ -205,13 +205,13 @@ test("daily and weekly reports always generate and record only after sending", a
     chatId: 42,
     daily: "0 8 * * *",
     weekly: "0 8 * * 1",
-    report: {
-      generate: async (text, prior) => {
-        calls.push({ text, prior });
-        events.push(`generate:${text}`);
-        return generated;
-      },
-      recordSent: (result) => { events.push(`record:${result.report}`); },
+    answer: async (text) => {
+      calls.push({ text, prior: undefined });
+      events.push(`generate:${text}`);
+      return {
+        text: generated.report,
+        accepted() { events.push(`record:${generated.report}`); },
+      };
     },
     schedule: (expression, run) => {
       if (expression === "0 8 * * *") dailyRun = run;
@@ -251,12 +251,9 @@ test("a scheduled report rejection is logged and is not sent or recorded", async
       chatId: 42,
       daily: "0 8 * * *",
       weekly: "0 8 * * 1",
-      report: {
-        generate: async (text) => {
-          events.push(`generate:${text}`);
-          throw new Error("generation failed");
-        },
-        recordSent: () => { events.push("record"); },
+      answer: async (text) => {
+        events.push(`generate:${text}`);
+        throw new Error("generation failed");
       },
       bot: {
         api: {
@@ -298,12 +295,12 @@ test("a scheduled formatting rejection is resent as plain text", async () => {
     chatId: 42,
     daily: "0 8 * * *",
     weekly: "0 8 * * 1",
-    report: {
-      generate: async () => {
-        events.push("generate");
-        return { report: "weekly body", memory: { vulnerabilities: [] } };
-      },
-      recordSent: () => { events.push("record"); },
+    answer: async () => {
+      events.push("generate");
+      return {
+        text: "weekly body",
+        accepted() { events.push("record"); },
+      };
     },
     schedule: (expression, run) => {
       if (expression === "0 8 * * 1") weeklyRun = run;
@@ -341,12 +338,12 @@ test("a scheduled non-formatting failure is logged and not resent", async () => 
       chatId: 42,
       daily: "0 8 * * *",
       weekly: "0 8 * * 1",
-      report: {
-        generate: async () => {
-          events.push("generate");
-          return { report: "weekly body", memory: { vulnerabilities: [] } };
-        },
-        recordSent: () => { events.push("record"); },
+      answer: async () => {
+        events.push("generate");
+        return {
+          text: "weekly body",
+          accepted() { events.push("record"); },
+        };
       },
       schedule: (expression, run) => {
         if (expression === "0 8 * * 1") weeklyRun = run;

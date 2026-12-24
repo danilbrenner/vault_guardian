@@ -4,7 +4,7 @@ import cron, { type ScheduledTask } from "node-cron";
 
 import { ConfigError, dailyCron, weeklyCron } from "../env.ts";
 import type { Queue } from "../conversation/queue.ts";
-import type { ReportFlow } from "../report/flow.ts";
+import type { MessageAnswer } from "../agent/messages.ts";
 import { sendFormatted, type FormattedApi } from "../telegram/telegram.ts";
 
 export const DAILY_PROMPT =
@@ -28,7 +28,7 @@ export function watchVault(options: {
   chatId: number;
   daily: string;
   weekly: string;
-  report: ReportFlow;
+  answer: (text: string) => Promise<Pick<MessageAnswer, "text" | "accepted">>;
   schedule?: CronScheduler;
   queue?: Queue;
   rememberSent?: (messageId: number, text: string) => void;
@@ -36,14 +36,14 @@ export function watchVault(options: {
   const gate = <T>(run: () => Promise<T>): Promise<T> =>
     options.queue ? options.queue.enqueue(run) : run();
   const runReport = (prompt: string) => gate(async () => {
-    const result = await options.report.generate(prompt);
-    const sentId = await sendFormatted(options.bot.api, options.chatId, result.report);
+    const answer = await options.answer(prompt);
+    const sentId = await sendFormatted(options.bot.api, options.chatId, answer.text);
     try {
-      options.report.recordSent(result);
+      answer.accepted();
     } finally {
       if (options.rememberSent) {
         if (sentId === undefined) throw new Error("telegram send did not return a message id");
-        options.rememberSent(sentId, result.report);
+        options.rememberSent(sentId, answer.text);
       }
     }
   });

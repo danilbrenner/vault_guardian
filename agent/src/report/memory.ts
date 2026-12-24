@@ -13,15 +13,14 @@ export function openReportMemory(
 ): ReportMemory {
   const getValue = db.prepare(`
     SELECT value FROM report_memory
-    WHERE key = 'state' AND is_deleted = 0
+    WHERE key = 'state'
   `);
   const putValue = db.prepare(`
-    INSERT INTO report_memory (key, value, updated_at, is_deleted)
-    VALUES ('state', ?, ?, 0)
+    INSERT INTO report_memory (key, value, updated_at)
+    VALUES ('state', ?, ?)
     ON CONFLICT(key) DO UPDATE SET
       value = excluded.value,
-      updated_at = excluded.updated_at,
-      is_deleted = 0
+      updated_at = excluded.updated_at
   `);
   return {
     read() {

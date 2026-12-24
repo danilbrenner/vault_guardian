@@ -1,16 +1,16 @@
-// Composition root. One agent: vault, conversation, reply, bot, schedule.
+// Composition root. One agent: vault, conversation, messages, bot, schedule.
 // Collaborators are plain functions. Process signals and telemetry stay in index.ts.
 
 import type { DatabaseSync } from "node:sqlite";
 import type { Bot } from "grammy";
 
-import { completeReport, reply as replyTo, type ReplyGenerate, type ReplyModel } from "./agent/reply.ts";
+import { createMessageProcessor } from "./agent/messages.ts";
+import { generateReply, type ReplyGenerate, type ReplyModel } from "./agent/reply.ts";
 import { createPromptClient, type PromptLoader } from "./prompts/prompt.ts";
 import { reportTools } from "./prompts/report-tool.ts";
 import { SerialQueue, type Queue } from "./conversation/queue.ts";
 import { openConversation, type ConversationStore } from "./conversation/store.ts";
 import { allowedChatId, mcpEndpoint, openaiApiKey, openaiModel, telegramToken } from "./env.ts";
-import { createReportFlow, type ReportFlow } from "./report/flow.ts";
 import { openReportMemory } from "./report/memory.ts";
 import { scheduleFromEnv, watchVault } from "./schedule/schedule.ts";
 import { agentDbPath, openDatabase } from "./storage/db.ts";
@@ -104,9 +104,9 @@ async function createAgent(
   };
 
   try {
-    db = openDatabase(agentDbPath(config.dataDir), config.chatId);
-    const chains = openConversation(db, config.chatId);
-    const memory = openReportMemory(db);
+    db = openDatabase(agentDbPath(config.dataDir));
+    const conversation = openConversation(db, config.chatId);
+    const reportMemory = openReportMemory(db);
     const queue = new SerialQueue();
     
     const vaultTools = await vault.tools();
@@ -118,16 +118,20 @@ async function createAgent(
       generate: deps.generate,
       languageModel: deps.languageModel,
     };
-    const report = createReportFlow(memory, (text, state, prior) =>
-      completeReport(text, { ...completion, tools: vaultTools, prior }, state));
+    const messages = createMessageProcessor({
+      vault,
+      memory: reportMemory,
+      tools,
+      vaultTools,
+      generate: (text, options) => generateReply(text, { ...completion, ...options }),
+    });
     const bot = createBot(config.token, {
       allowedChatId: config.chatId,
-      reply: (text, prior) => replyTo(text, { ...completion, vault, tools, prior }),
-      report,
+      reply: (text, prior, draft) => messages.answer(text, { prior, draft }),
       queue,
-      conversation: chains,
+      conversation,
     });
-    const schedule = deps.schedule ?? productionSchedule(config, report, chains, queue);
+    const schedule = deps.schedule ?? productionSchedule(config, messages, conversation, queue);
     stopSchedule = schedule(bot).stop;
     const start = deps.start ?? startPolling;
     return {
@@ -142,7 +146,7 @@ async function createAgent(
 
 function productionSchedule(
   config: AgentConfig,
-  report: ReportFlow,
+  messages: { answer: (text: string, context: { structured: true }) => Promise<{ text: string; accepted(): void }> },
   chains: ConversationStore,
   queue: Queue,
 ): (bot: Bot) => { stop: () => Promise<void> } {
@@ -151,7 +155,7 @@ function productionSchedule(
     chatId: config.chatId,
     daily: config.daily,
     weekly: config.weekly,
-    report,
+    answer: (text) => messages.answer(text, { structured: true }),
     queue,
     rememberSent: (messageId, text) => {
       chains.recordReport(messageId, text);

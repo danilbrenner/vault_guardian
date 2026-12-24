@@ -5,13 +5,17 @@ import { Bot, GrammyError, type Context } from "grammy";
 import type { BotCommand, Message, MessageEntity, ReplyParameters } from "grammy/types";
 
 import type { ChatMessage } from "../agent/reply.ts";
+import type { MessageAnswer, MessageDraft } from "../agent/messages.ts";
 import type { Queue } from "../conversation/queue.ts";
-import type { ConversationStore, IncomingMessage } from "../conversation/store.ts";
-import type { ReportFlow } from "../report/flow.ts";
+import type { ConversationStore, IncomingMessage, Turn } from "../conversation/store.ts";
 import { allowOnly, type DropLog } from "./allowlist.ts";
 import { registerCommands } from "./commands.ts";
 
-export type Reply = (text: string, prior?: ChatMessage[]) => Promise<string>;
+export type Reply = (
+  text: string,
+  prior?: ChatMessage[],
+  draft?: MessageDraft,
+) => Promise<string | MessageAnswer>;
 
 export type OutgoingOptions = {
   reply_parameters?: ReplyParameters;
@@ -49,7 +53,6 @@ export function createBot(
     allowedChatId: number;
     log?: DropLog;
     reply: Reply;
-    report?: ReportFlow;
     queue?: Queue;
     conversation?: ConversationStore;
   },
@@ -97,7 +100,6 @@ async function handleText(
   ctx: Context,
   options: {
     reply: Reply;
-    report?: ReportFlow;
     conversation?: ConversationStore;
   },
 ): Promise<void> {
@@ -110,35 +112,23 @@ async function handleText(
   let replySent = false;
 
   try {
-    const incoming = incomingMessage(message, message.text);
-    const started = options.conversation?.begin(incoming);
+    const turn = beginTurn(options.conversation, incomingMessage(message, message.text));
+    if (!turn) return;
 
-    if (started?.status === "done") return;
-
-    const reportFlow = message.text === "/report" ? options.report : undefined;
     await reactSafely(ctx, "👀");
 
-    let prior = started?.status === "pending" ? started.prior : undefined;
-    if (reportFlow && started?.status === "ready") prior = options.conversation?.priorMessages(incoming.replyTo);
-    const report = await reportFlow?.generate(message.text, prior);
-    const reply = report?.report ?? (started?.status === "ready" ? started.reply : await options.reply(message.text, prior));
+    const answer = asAnswer(await options.reply(message.text, turn.prior, turn.draft));
+    if (answer.stage) turn.stage?.(answer.text);
 
-    // Report text and its proposed memory are regenerated together on retry.
-    if (!report && started?.status === "pending") options.conversation?.stage(message.message_id, reply);
-
-    const sentId = await sendFormatted(ctx.api, message.chat.id, reply, { reply_parameters: replyParameters });
+    const sentId = await sendFormatted(ctx.api, message.chat.id, answer.text, { reply_parameters: replyParameters });
     replySent = true;
 
     try {
-      if (report) reportFlow?.recordSent(report);
+      answer.accepted();
     } finally {
-      if (options.conversation) {
+      if (turn.commit) {
         if (sentId === undefined) throw new Error("telegram send did not return a message id");
-        options.conversation.commit({
-          messageId: sentId,
-          text: reply,
-          replyToId: message.message_id,
-        });
+        turn.commit({ messageId: sentId, text: answer.text });
       }
     }
 
@@ -153,6 +143,18 @@ async function handleText(
       }
     }
   }
+}
+
+function asAnswer(result: string | MessageAnswer): MessageAnswer {
+  if (typeof result === "string") return { text: result, stage: true, accepted() {} };
+  return result;
+}
+
+const untrackedTurn: Turn = {};
+
+function beginTurn(conversation: ConversationStore | undefined, incoming: IncomingMessage): Turn | undefined {
+  if (!conversation) return untrackedTurn;
+  return conversation.begin(incoming);
 }
 
 function incomingMessage(message: Message, text: string): IncomingMessage {

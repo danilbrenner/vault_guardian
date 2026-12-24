@@ -9,6 +9,7 @@ import { tool, type LanguageModel } from "ai";
 import { z } from "zod";
 
 import { main } from "../app.ts";
+import { openConversation } from "../conversation/store.ts";
 import { agentDbPath, openDatabase } from "../storage/db.ts";
 import { openReportMemory } from "./memory.ts";
 
@@ -29,10 +30,13 @@ test("exact /report injects memory, uses model-selected MCP tools, and replaces 
   const dir = await mkdtemp(path.join(tmpdir(), "vault-guardian-report-"));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const file = agentDbPath(dir);
-  const db = openDatabase(file, 42);
+  const db = openDatabase(file);
   const oldMemory = { vulnerabilities: ["old", "removed"] };
   try {
     openReportMemory(db).replace(oldMemory);
+    const conversation = openConversation(db, 42);
+    conversation.begin({ messageId: 10, text: "/report", receivedAt: "2026-12-24T08:00:00Z", replyTo: null });
+    conversation.stage(10, "obsolete report draft");
   } finally {
     db.close();
   }

@@ -13,12 +13,9 @@ import type { BotFullInfo, Update } from "grammy/types";
 
 import type { DropLog } from "../telegram/allowlist.ts";
 import { createBot } from "../telegram/telegram.ts";
-import {
-  createPromptClient,
-  type PromptLoader,
-} from "../prompts/prompt.ts";
+import { createPromptClient } from "../prompts/prompt.ts";
 import { reportTools } from "../prompts/report-tool.ts";
-import { completeReply, reply as replyTo, type ReplyRequest } from "./reply.ts";
+import { generateReply, type ReplyRequest } from "./reply.ts";
 import { createAgentOpenTelemetry } from "../telemetry.ts";
 
 const SYSTEM_PROMPT_FALLBACK = readFileSync(
@@ -26,6 +23,13 @@ const SYSTEM_PROMPT_FALLBACK = readFileSync(
   "utf8",
 ).trim();
 const REPORT_PROMPT_NAME = "vault-guardian-report";
+
+async function completeReply(
+  text: string,
+  options: Parameters<typeof generateReply>[1],
+): Promise<string> {
+  return (await generateReply(text, options)).text.trim();
+}
 
 const botInfo: BotFullInfo = {
   id: 1,
@@ -136,40 +140,6 @@ test("prior turns are messages and the latest user message is the only request",
   ]);
   assert.equal(requests[0]?.instructions, SYSTEM_PROMPT_FALLBACK);
   assert.equal("prompt" in (requests[0] ?? {}), false);
-});
-
-test("direct commands do not load either Langfuse prompt", async () => {
-  let promptLoads = 0;
-  const vault = {
-    sync: async () => ({ synced_at: "now", items_count: 0 }),
-    status: async () => ({
-      last_sync: null,
-      cache_age_minutes: 0,
-      items_in_cache: 0,
-      bw_status: "locked" as const,
-    }),
-  };
-  const prompts: PromptLoader = {
-    loadSystemPrompt: async () => {
-      promptLoads += 1;
-      return { text: SYSTEM_PROMPT_FALLBACK, version: null };
-    },
-    loadReportPrompt: async () => {
-      promptLoads += 1;
-      return { text: "fallback report prompt", version: null };
-    },
-  };
-  const help = await replyTo("/help", {
-    vault,
-    apiKey: "sk-test",
-    model: "gpt-test",
-    prompts,
-  });
-  await replyTo("/start", { vault, apiKey: "sk-test", model: "gpt-test", prompts });
-  await replyTo("/sync", { vault, apiKey: "sk-test", model: "gpt-test", prompts });
-  await replyTo("/status", { vault, apiKey: "sk-test", model: "gpt-test", prompts });
-  assert.match(help, /\/report/);
-  assert.equal(promptLoads, 0);
 });
 
 test("only remote general prompt metadata links to agent.generate; report tool output flows to next chat", async () => {

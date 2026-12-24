@@ -2,6 +2,7 @@
 // One row is one message. Message ids are unique per chat, so the key includes the chat id.
 // The chain is a recursive CTE over reply_to_id, not a scan of the table.
 // A cycle stops the walk. Incoming-message state is pending, ready, or done so a replay can resume.
+// begin returns the open turn. A finished message returns nothing, so the caller does not interpret status.
 // The database and its directory are private to this user. Message text is not logged.
 
 import type { DatabaseSync } from "node:sqlite";
@@ -36,15 +37,19 @@ export type IncomingMessage = {
   } | null;
 };
 
-type BeginMessageResult =
-  | { status: "done" }
-  | { status: "pending"; prior: ChatMessage[] }
-  | { status: "ready"; reply: string };
+export type Turn = {
+  prior?: ChatMessage[];
+  draft?: {
+    text: string;
+    prior: () => ChatMessage[];
+  };
+  stage?: (text: string) => void;
+  commit?: (sent: { messageId: number; text: string }) => void;
+};
 
 export type ConversationStore = {
-  begin(message: IncomingMessage): BeginMessageResult;
+  begin(message: IncomingMessage): Turn | undefined;
   stage(messageId: number, draft: string): void;
-  commit(sent: { messageId: number; text: string; replyToId: number }): void;
   recordReport(messageId: number, text: string, receivedAt?: string): void;
   priorMessages(replyTo: IncomingMessage["replyTo"]): ChatMessage[];
   insert(row: StoredMessage): void;
@@ -213,20 +218,35 @@ export function openConversation(
         message: message.text,
         receivedAt: message.receivedAt,
       });
-      if (state.status === "done") return { status: "done" };
-      if (state.status === "ready" && state.draft) return { status: "ready", reply: state.draft };
-      return { status: "pending", prior: priorMessages(message.replyTo) };
+      if (state.status === "done") return undefined;
+      const commitSent = (sent: { messageId: number; text: string }) => {
+        complete({
+          messageId: sent.messageId,
+          replyToId: message.messageId,
+          role: "assistant",
+          message: sent.text,
+          receivedAt: now(),
+        });
+      };
+      if (state.status === "ready" && state.draft) {
+        const saved = state.draft;
+        return {
+          draft: {
+            text: saved,
+            prior: () => priorMessages(message.replyTo),
+          },
+          commit: commitSent,
+        };
+      }
+      return {
+        prior: priorMessages(message.replyTo),
+        stage: (text: string) => {
+          stage(message.messageId, text);
+        },
+        commit: commitSent,
+      };
     },
     stage,
-    commit(sent) {
-      complete({
-        messageId: sent.messageId,
-        replyToId: sent.replyToId,
-        role: "assistant",
-        message: sent.text,
-        receivedAt: now(),
-      });
-    },
     recordReport(messageId, text, receivedAt = now()) {
       insertRow({
         messageId,
