@@ -185,7 +185,7 @@ Important items are stored by the MCP in a SQLite database on its own volume, se
 Classical Shannon entropy in bits, calculated from the password and its character set.
 
 #### Strength
-Categorical strength based on length + character class presence. Logic follows the rules below (adapted from the reference implementation):
+Categorical strength based on length + character class presence. Length is the Unicode code-point count, matching the reference rune count, not the UTF-16 code-unit count. Logic follows the rules below (adapted from the reference implementation):
 
 | Condition                                      | Strength     |
 |------------------------------------------------|--------------|

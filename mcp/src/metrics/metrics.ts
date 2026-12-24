@@ -20,9 +20,15 @@ type Classification = {
   hasSymbol: boolean;
 };
 
+export function codePointLength(text: string): number {
+  let length = 0;
+  for (const _rune of text) length += 1;
+  return length;
+}
+
 function classify(password: string): Classification {
   return {
-    length: password.length,
+    length: codePointLength(password),
     hasDigit: HAS_DIGIT.test(password),
     hasLower: HAS_LOWER.test(password),
     hasUpper: HAS_UPPER.test(password),

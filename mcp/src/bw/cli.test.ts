@@ -282,6 +282,21 @@ test("open, sync, read, and close is one session", async () => {
   assert.deepEqual(runner.calls, ["status", "unlock --passwordenv BW_PASSWORD --raw", "sync", "list folders", "list items", "lock"]);
 });
 
+test("reported length counts Unicode code points", async () => {
+  const password = `aA1!${"😀".repeat(2)}${"a".repeat(6)}`;
+  const items = await readItems([
+    item("marked", {
+      username: "login@example.test",
+      password,
+      passwordRevisionDate: "2024-01-01T00:00:00Z",
+    }),
+  ], [], new Date("2024-01-31T00:00:00Z"));
+  assert.equal(password.length, 14);
+  assert.equal(items[0]?.length, 12);
+  assert.equal(items[0]?.strength, "Moderate");
+  assert.equal(JSON.stringify(items).includes(password), false);
+});
+
 test("read lists folders before items and rejects a closed or canceled read", async () => {
   const runner = scriptRunner([], []);
   const cli = bitwardenCli(runner, DATA_DIR);

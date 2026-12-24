@@ -2,7 +2,7 @@
 // Secrets go only to the matching bw command. Passwords are wiped after metrics.
 // Login.username is the Bitwarden username. It is not masked.
 
-import { entropy, hash, strength } from "../metrics/metrics.ts";
+import { codePointLength, entropy, hash, strength } from "../metrics/metrics.ts";
 import { publicLogin, parseStatus, type Login, type Status } from "../model/model.ts";
 import { ExitError, type BwResult, type BwRunner } from "./runner.ts";
 import type { SecretSource } from "../secrets/secrets.ts";
@@ -224,7 +224,7 @@ function projectItems(items: RawItem[], names: Map<string, string>, now: bigint,
         username: item.username,
         folder: lookupFolder(item.folderId, names),
         age_days: ageDays(changed, now),
-        length: text.length,
+        length: codePointLength(text),
         entropy: entropy(text),
         strength: strength(text),
         hash: hash(text, userId),

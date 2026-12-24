@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { test } from "node:test";
 
-import { entropy, hash, strength } from "./metrics.ts";
+import { codePointLength, entropy, hash, strength } from "./metrics.ts";
 
 test("strength matches the Go table boundaries", () => {
   const cases: Array<[string, string, string, number, string]> = [
@@ -56,6 +56,13 @@ test("strength matches the Go table boundaries", () => {
     const password = prefix + fill.repeat(length - prefix.length);
     assert.equal(strength(password), want, name);
   }
+});
+
+test("length and strength count Unicode code points, not UTF-16 units", () => {
+  const password = `aA1!${"😀".repeat(2)}${"a".repeat(6)}`;
+  assert.equal(password.length, 14);
+  assert.equal(codePointLength(password), 12);
+  assert.equal(strength(password), "Moderate");
 });
 
 test("entropy of aabb is 4 bits", () => {
