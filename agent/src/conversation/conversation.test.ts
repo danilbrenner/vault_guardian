@@ -412,6 +412,7 @@ test("a sent report is stored without its prompt or a parent", async () => {
       chatId: 42,
       daily: "0 8 * * *",
       weekly: "0 8 * * 1",
+      sync: async () => {},
       answer: async (text) => {
         prompts.push(text);
         const reply = "1. GitHub (d***l@gmail.com) is weak.";
@@ -466,6 +467,7 @@ test("the next turn waits, including a scheduled report", async () => {
     chatId: 42,
     daily: "0 8 * * *",
     weekly: "0 8 * * 1",
+    sync: async () => {},
     answer: async () => {
       weeklyStarted = true;
       await gate;

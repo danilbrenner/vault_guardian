@@ -12,7 +12,7 @@ import { SerialQueue, type Queue } from "./conversation/queue.ts";
 import { openConversation, type ConversationStore } from "./conversation/store.ts";
 import { allowedChatId, mcpEndpoint, openaiApiKey, openaiModel, telegramToken } from "./env.ts";
 import { openReportMemory } from "./report/memory.ts";
-import { scheduleFromEnv, watchVault } from "./schedule/schedule.ts";
+import { scheduleFromEnv, watchVault, type CronScheduler } from "./schedule/schedule.ts";
 import { agentDbPath, openDatabase } from "./storage/db.ts";
 import { createBot, startPolling } from "./telegram/telegram.ts";
 import { connectVault, type VaultSession } from "./vault/client.ts";
@@ -24,6 +24,7 @@ export type AppDeps = {
   generate?: ReplyGenerate;
   languageModel?: ReplyModel;
   schedule?: (bot: Bot) => { stop: () => void | Promise<void> };
+  cron?: CronScheduler;
 };
 
 type AgentConfig = {
@@ -131,7 +132,14 @@ async function createAgent(
       queue,
       conversation,
     });
-    const schedule = deps.schedule ?? productionSchedule(config, messages, conversation, queue);
+    const schedule = deps.schedule ?? productionSchedule(
+      config,
+      messages,
+      conversation,
+      queue,
+      () => vault.sync(),
+      deps.cron,
+    );
     stopSchedule = schedule(bot).stop;
     const start = deps.start ?? startPolling;
     return {
@@ -149,14 +157,18 @@ function productionSchedule(
   messages: { answer: (text: string, context: { structured: true }) => Promise<{ text: string; accepted(): void }> },
   chains: ConversationStore,
   queue: Queue,
+  sync: () => Promise<unknown>,
+  cron?: CronScheduler,
 ): (bot: Bot) => { stop: () => Promise<void> } {
   return (bot) => watchVault({
     bot,
     chatId: config.chatId,
     daily: config.daily,
     weekly: config.weekly,
+    sync,
     answer: (text) => messages.answer(text, { structured: true }),
     queue,
+    schedule: cron,
     rememberSent: (messageId, text) => {
       chains.recordReport(messageId, text);
     },

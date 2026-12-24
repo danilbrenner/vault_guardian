@@ -296,6 +296,7 @@ Important: 8
 
 - Daily: generate and send a report using the exact request `Daily check. Review the current vulnerabilities in important items and write the report.`
 - Weekly: generate and send a full report
+- Daily and weekly call `force_sync` inside the queued job before generation. A warm cache is not refreshed by reading vulnerabilities.
 - Daily, weekly, and exact `/report` always send a report; comparing the current vulnerability IDs with memory can describe changes but never gates delivery.
 - Shutdown stops new runs and waits for an active scheduled run before closing the database and the vault
 

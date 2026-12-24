@@ -1,4 +1,4 @@
-// In-process cron. Scheduled reports share the report memory with /report.
+// In-process cron. Scheduled reports force a vault sync, then share report memory with /report.
 
 import cron, { type ScheduledTask } from "node-cron";
 
@@ -28,6 +28,7 @@ export function watchVault(options: {
   chatId: number;
   daily: string;
   weekly: string;
+  sync: () => Promise<unknown>;
   answer: (text: string) => Promise<Pick<MessageAnswer, "text" | "accepted">>;
   schedule?: CronScheduler;
   queue?: Queue;
@@ -36,6 +37,8 @@ export function watchVault(options: {
   const gate = <T>(run: () => Promise<T>): Promise<T> =>
     options.queue ? options.queue.enqueue(run) : run();
   const runReport = (prompt: string) => gate(async () => {
+    // A warm MCP cache does not refresh on read. Scheduled checks must sync first.
+    await options.sync();
     const answer = await options.answer(prompt);
     const sentId = await sendFormatted(options.bot.api, options.chatId, answer.text);
     try {

@@ -49,7 +49,7 @@ Important: 8
 
 If all important items are fine, the report says `✅ Important — all good` instead. The bot never asks for a password.
 
-The daily check runs at 08:00 local time and the weekly check runs every Monday at 08:00. Both always generate and send reports. They share report memory with `/report`; the current set of vulnerable important-item IDs is used only to describe changes, never to suppress a report. Age alone does not count. The agent replaces the current memory only after a valid report has been sent successfully. Set `DAILY_CRON` and `WEEKLY_CRON` to valid node-cron expressions to change the schedules. An invalid value stops the process.
+The daily check runs at 08:00 local time and the weekly check runs every Monday at 08:00. Both refresh the vault, then always generate and send reports. They share report memory with `/report`; the current set of vulnerable important-item IDs is used only to describe changes, never to suppress a report. Age alone does not count. The agent replaces the current memory only after a valid report has been sent successfully. Set `DAILY_CRON` and `WEEKLY_CRON` to valid node-cron expressions to change the schedules. An invalid value stops the process.
 
 ## Langfuse prompts
 
