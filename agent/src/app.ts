@@ -107,7 +107,7 @@ async function createAgent(
   try {
     db = openDatabase(agentDbPath(config.dataDir));
     const conversation = openConversation(db, config.chatId);
-    const reportMemory = openReportMemory(db);
+    const reportMemory = openReportMemory(db, config.chatId);
     const queue = new SerialQueue();
     
     const vaultTools = await vault.tools();

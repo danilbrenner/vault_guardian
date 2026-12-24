@@ -33,7 +33,7 @@ test("exact /report injects memory, uses model-selected MCP tools, and replaces 
   const db = openDatabase(file);
   const oldMemory = { vulnerabilities: ["old", "removed"] };
   try {
-    openReportMemory(db).replace(oldMemory);
+    openReportMemory(db, 42).replace(oldMemory);
     const conversation = openConversation(db, 42);
     conversation.begin({ messageId: 10, text: "/report", receivedAt: "2026-12-24T08:00:00Z", replyTo: null });
     conversation.stage(10, "obsolete report draft");
@@ -90,7 +90,7 @@ test("exact /report injects memory, uses model-selected MCP tools, and replaces 
     start: async (bot) => {
       const reader = new DatabaseSync(file, { readOnly: true });
       try {
-        const memory = openReportMemory(reader);
+        const memory = openReportMemory(reader, 42);
         const user = { id: 1, is_bot: true, first_name: "Vault Guardian", username: "vault_guardian_bot" };
         bot.api.config.use(async (_prev, method, payload) => {
           if (method === "getMe") return { ok: true, result: user } as Awaited<ReturnType<typeof _prev>>;

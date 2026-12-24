@@ -23,7 +23,7 @@ A group or channel has its own id, usually a negative number. Your user id will 
 
 The bot does not start without `ALLOWED_CHAT_ID`. After it is running, a message from any other chat is ignored and that chat id is logged.
 
-The bot sends one completed reply at a time and does not stream. A reply continues that chain, and the model sees the whole path. A message that is not a reply has no prior context. Chains and report memory are stored in `/var/lib/vault-guardian/vault-guardian.db` and survive a restart. Set `OPENAI_API_KEY` and `OPENAI_MODEL` in `agent/.env`. Copy `agent/.env.example` to `agent/.env`. The process does not start if either value is missing. It never asks for a password.
+The bot sends one completed reply at a time and does not stream. A reply continues that chain, and the model sees the whole path. A message that is not a reply has no prior context. Chains and report memory are stored in `/var/lib/vault-guardian/vault-guardian.db` and survive a restart. Report memory belongs to `ALLOWED_CHAT_ID`; changing that chat does not reuse the previous vulnerability IDs. Set `OPENAI_API_KEY` and `OPENAI_MODEL` in `agent/.env`. Copy `agent/.env.example` to `agent/.env`. The process does not start if either value is missing. It never asks for a password.
 
 `/help`, `/start`, `/sync`, and `/status` are answered without a model call. `/important`, `/forget`, and other text go to the model. `/report` always generates and sends a report.
 
