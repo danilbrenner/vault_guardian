@@ -4,7 +4,7 @@ Vault Guardian is a personal assistant that keeps an eye on your Bitwarden vault
 
 It never sees or shows your actual passwords. It only looks at things like age and strength, then sends practical recommendations.
 
-You talk to it in Telegram. Mark the accounts that matter most, and it will check them daily and send a weekly report focused on those items.
+You talk to it in Telegram. Mark the accounts that matter most, and it will check them daily and weekly, reporting current critical problems and highlighting changes.
 
 ## Telegram
 
@@ -23,13 +23,13 @@ A group or channel has its own id, usually a negative number. Your user id will 
 
 The bot does not start without `ALLOWED_CHAT_ID`. After it is running, a message from any other chat is ignored and that chat id is logged.
 
-Each message in that chat gets one completed reply. The bot does not stream. A reply continues that chain, and the model sees the whole path. A message that is not a reply has no prior context. Chains are stored in `vault-guardian.db` next to the important-item CSV and survive a restart. Set `OPENAI_API_KEY` and `OPENAI_MODEL` in `agent/.env`. Copy `agent/.env.example` to `agent/.env`. The process does not start if either value is missing. It never asks for a password.
+The bot sends one completed reply at a time and does not stream. A reply continues that chain, and the model sees the whole path. A message that is not a reply has no prior context. Chains and report memory are stored in `vault-guardian.db` under `AGENT_DATA_DIR` and survive a restart. Copy `agent/.env.example` to `agent/.env`; that example sets `AGENT_DATA_DIR=./data`. If the variable is unset, the default is `/var/lib/vault-guardian`. Compose sets that path. An absolute value must be under `/var`. Report memory belongs to `ALLOWED_CHAT_ID`; changing that chat does not reuse the previous vulnerability IDs. Set `OPENAI_API_KEY` and `OPENAI_MODEL` in `agent/.env`. Copy `agent/.env.example` to `agent/.env`. The process does not start if either value is missing. It never asks for a password.
 
-`/help`, `/start`, `/sync`, and `/status` are answered without a model call. There is still no separate command handler. `/report`, `/important`, `/forget`, and other text go to the model.
+`/help`, `/start`, `/sync`, and `/status` are answered without a model call. `/important`, `/forget`, and other text go to the model. `/report` always generates and sends a report.
 
 Set `MCP_BASE_URL` to the MCP server origin, such as `http://localhost:8080`. The agent uses Streamable HTTP at `/mcp`. It has no Bitwarden credentials and does not read the MCP secret files.
 
-Important item ids and optional notes are stored in the CSV at `IMPORTANT_PATH`. `/important` and `/forget` are still ordinary messages; provide item ids (the agent can look them up from the vault if you provide names). The model reads the full list and saves a complete replacement; omitted items are removed, and an empty list clears it. Notes provide non-secret context, so the model should preserve notes for entries it keeps. Strength below Strong on an important item is a critical issue. Age is shown as context and is not an issue by itself. Other items are ignored.
+Important items and optional notes are stored by the MCP in its SQLite database. `/important` and `/forget` remain ordinary messages handled by the model; provide item ids, or identify items by name so the agent can look them up. The model marks or removes items one id at a time. Existing CSV marks are not imported: mark the items you want again after upgrading. Notes are optional, non-secret context. Supplying a note replaces the saved note; omitting it clears the note. Strength below Strong on an important item is a critical issue. Age is shown as context and is not an issue by itself. Other items are ignored.
 
 A report looks like this when an important item has a critical issue:
 
@@ -41,7 +41,7 @@ Important: 8
 
 ⚠️ Critical issues in important items (1):
 
-1. GitHub (d***l@gmail.com)
+1. GitHub (login@example.test)
    • Strength: Weak
    • Age: 640 days
    • Recommendation: change
@@ -49,7 +49,7 @@ Important: 8
 
 If all important items are fine, the report says `✅ Important — all good` instead. The bot never asks for a password.
 
-A daily check runs at 08:00 local time. It sends a message only when the set of critical findings changes. Age alone does not count. A weekly report is sent every Monday at 08:00 through the same path as `/report`. Set `DAILY_CRON` and `WEEKLY_CRON` to valid node-cron expressions to change the schedules. An invalid value stops the process.
+The daily check runs at 08:00 local time and the weekly check runs every Monday at 08:00. Both refresh the vault, then always generate and send reports. They share report memory with `/report`; the current set of vulnerable important-item IDs is used only to describe changes, never to suppress a report. Age alone does not count. The agent replaces the current memory only after a valid report has been sent successfully. Set `DAILY_CRON` and `WEEKLY_CRON` to valid node-cron expressions to change the schedules. An invalid value stops the process.
 
 ## Langfuse prompts
 
@@ -60,15 +60,25 @@ For managed prompts, set `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY`, and `LANG
 | `vault-guardian-system` | [`agent/src/prompts/system-prompt.md`](agent/src/prompts/system-prompt.md) |
 | `vault-guardian-report` | [`agent/src/prompts/report-prompt.md`](agent/src/prompts/report-prompt.md) |
 
-The agent caches each fetched version for 60 seconds. It uses the bundled text when configuration is missing or a fetch fails, including after a five-second timeout. A generation using the managed system prompt links to its version. For reports, the model loads the format through `get_report_prompt`. Prompt fetching is independent of the OTLP collector.
+The agent caches each fetched version for 60 seconds. It uses the bundled text when configuration is missing or a fetch fails, including after a five-second timeout. A generation using the managed system prompt links to its version. Structured reports load the report prompt into system instructions with trusted report-memory JSON; they do not expose `get_report_prompt`. For free-form report requests, the model can call `get_report_prompt` to load the format template, which does not include report memory or vault data. Prompt fetching is independent of the OTLP collector.
+
+When upgrading, publish the updated system and report prompts as `production` if you use Langfuse-managed prompts.
 
 ## MCP server
 
-The MCP server uses Streamable HTTP at `http://localhost:8080/mcp` by default. Run it with `just run-mcp`, which sources `mcp/.env` in the same shell before starting the server. Copy `mcp/.env.example` to `mcp/.env` and set `BW_DATA_DIR` to a writable directory; otherwise bw falls back to `/var/lib/bw`. Set `MCP_ADDR` to change the listen address. Set `BW_DATA_DIR` and `BW_SECRETS_DIR` to override the default Bitwarden data (`/var/lib/bw`) and secret-file (`/run/secrets`) directories. To inspect a running server, use `just inspect-mcp`. The endpoint has no authentication, so keep it on a trusted network and do not expose it publicly.
+The MCP server uses Streamable HTTP at `http://localhost:8080/mcp` by default. For local development, use Node.js 22.18 or newer and run `npm ci` in `mcp/`. Copy `mcp/.env.example` to `mcp/.env`, then run `just run-mcp` from the repo root. It sources `mcp/.env` before starting the server. The example sets `BW_MCP_DIR` to `./data`, and the database file is `bw-mcp.db` in that directory. Set `MCP_ADDR` to change the listen address. `BW_DATA_DIR`, `BW_SECRETS_DIR`, and `BW_MCP_DIR` override the defaults `/var/lib/bw`, `/run/secrets`, and `/var/lib/bw-mcp`. The MCP needs write access to the Bitwarden data directory and the SQLite database directory. To inspect a running server, use `just inspect-mcp`. The endpoint has no authentication, so keep it on a trusted network and do not expose it publicly.
+
+The MCP owns the important-item SQLite database at `/var/lib/bw-mcp/bw-mcp.db` on its own volume, separate from Bitwarden CLI data at `/var/lib/bw` and from the agent. It starts empty; existing important-item CSV data is not imported. If an older volume still has `important.db`, rename that file to `bw-mcp.db` before starting. Its `list_important` tool lists marked items with their notes. `list_important_vulnerabilities` returns current vulnerable important items in an `{ "items": [...] }` result with the same item shape, honoring requested filters. `add_important` marks one existing vault item by id; an optional supplied note replaces the current note, and omitting it clears the note. `forget_important` removes one id and its note. The agent uses these tools for `/important` and `/forget`.
+
+## Upgrading an existing database
+
+Older versions stored `vault-guardian.db` next to `IMPORTANT_PATH`. The example used `IMPORTANT_PATH=important.csv`, a relative path, so a local run kept the database in the working directory. The agent no longer reads that path.
+
+`AGENT_DATA_DIR` is the database directory. The file is always `vault-guardian.db` inside it. Local `agent/.env` sets the directory to `./data`. If unset, it defaults to `/var/lib/vault-guardian`. On upgrade, copy the existing `vault-guardian.db` into that same directory before starting. Do not point the variable at the old CSV directory. Compose already mounts `important-data` at `/var/lib/vault-guardian`; copy the file into that volume if it is not already there. `docker compose down -v` deletes the volume.
 
 ## Docker Compose deployment
 
-The Compose deployment builds both application images locally. The MCP service owns the Bitwarden CLI data volume and reads the three Bitwarden credentials from Docker secret files. The agent has a separate persistent volume for its important-item CSV and has no access to the MCP data or secrets. Neither service publishes a port on the host.
+The Compose deployment builds both application images locally. The MCP service owns separate volumes for Bitwarden CLI data (`bw-data` at `/var/lib/bw`) and its SQLite important-item database (`mcp-important-data` at `/var/lib/bw-mcp`, file `bw-mcp.db`). It reads the three Bitwarden credentials from Docker secret files. The agent has its own volume at `/var/lib/vault-guardian` for its conversation database and report memory (`AGENT_DATA_DIR`). Neither service publishes a port on the host.
 
 1. Copy `.env.example` to `.env` and fill in `TELEGRAM_BOT_TOKEN`, `ALLOWED_CHAT_ID`, `OPENAI_API_KEY`, and `OPENAI_MODEL`. The cron values are optional and default to 08:00 daily and 08:00 Monday.
 2. Create `secrets/bw_client_id`, `secrets/bw_client_secret`, and `secrets/bw_master_password`. Put one Bitwarden credential in each file. Keep these files private; the `secrets/` directory is git-ignored.
@@ -79,7 +89,7 @@ The Compose deployment builds both application images locally. The MCP service o
    docker compose up -d
    ```
 
-4. Check service logs with `docker compose logs -f agent mcp`; stop the deployment with `docker compose down`. Named volumes preserve the Bitwarden CLI data and important-item CSV across restarts. `docker compose down -v` removes those volumes and their data.
+4. Check service logs with `docker compose logs -f agent mcp`; stop the deployment with `docker compose down`. Named volumes preserve service data across restarts. `docker compose down -v` removes those volumes and their data.
 
 The services use a private Compose bridge with no published ports. They still need outbound network access: the MCP must reach Bitwarden, and the agent must reach Telegram and the configured OpenAI provider. Do not publish an MCP or inspector port.
 

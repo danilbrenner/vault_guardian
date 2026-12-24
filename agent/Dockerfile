@@ -9,7 +9,5 @@ COPY tsconfig.json ./
 COPY src ./src
 RUN install -d -o node -g node /var/lib/vault-guardian
 
-ENV IMPORTANT_PATH=/var/lib/vault-guardian/important.csv
-
 USER node
 CMD ["npm", "start"]

@@ -2,26 +2,19 @@ import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { test } from "node:test";
+import { test, type TestContext } from "node:test";
 
+import type { LanguageModel } from "ai";
 import { GrammyError } from "grammy";
 
 import { ConfigError } from "../env.ts";
-import { findingFingerprint, type Finding } from "../important/findings.ts";
-import { saveImportant } from "../important/store.ts";
 import { main } from "../app.ts";
-import type { Login } from "../vault/items.ts";
+import { SerialQueue } from "../conversation/queue.ts";
 import {
   DAILY_PROMPT,
-  findingsStatePath,
-  loadFindings,
-  readFindingsState,
-  runDaily,
-  runWeekly,
   scheduleFromEnv,
   startScheduler,
   watchVault,
-  writeFindingsState,
 } from "./schedule.ts";
 
 test("cron defaults are 08:00 daily and Monday 08:00, and standard cron syntax is accepted", () => {
@@ -38,116 +31,6 @@ test("cron defaults are 08:00 daily and Monday 08:00, and standard cron syntax i
   });
   assert.throws(() => scheduleFromEnv({ DAILY_CRON: "not cron" }), ConfigError);
   assert.throws(() => scheduleFromEnv({ WEEKLY_CRON: "60 8 * * 1" }), ConfigError);
-});
-
-test("the finding set ignores age", () => {
-  const young = finding({ id: "gh", age_days: 1 });
-  const old = finding({ id: "gh", age_days: 640 });
-  assert.equal(findingFingerprint([young]), findingFingerprint([old]));
-  assert.notEqual(findingFingerprint([young]), findingFingerprint([finding({ id: "mail", strength: "VeryWeak" })]));
-});
-
-test("daily sends only when the critical finding set changes", async () => {
-  const state = await tempFile("state.findings");
-  const seen: string[] = [];
-  const sent: string[] = [];
-  let age = 1;
-  const findings = async () => [finding({ id: "gh", age_days: age })];
-  const deps = {
-    findings,
-    readState: () => readFindingsState(state),
-    writeState: (value: string) => writeFindingsState(state, value),
-    reply: async (text: string) => {
-      seen.push(text);
-      return "report body";
-    },
-    send: async (text: string) => {
-      sent.push(text);
-    },
-  };
-
-  assert.equal(await runDaily(deps), "sent");
-  age = 640;
-  assert.equal(await runDaily(deps), "silent");
-  assert.deepEqual(seen, [DAILY_PROMPT]);
-  assert.deepEqual(sent, ["report body"]);
-  assert.equal(DAILY_PROMPT.startsWith("/"), false);
-
-  await assert.rejects(() => runDaily({
-    ...deps,
-    findings: async () => [finding({ id: "mail" })],
-    reply: async () => "new",
-    send: async () => {
-      throw new Error("telegram down");
-    },
-  }), /telegram down/);
-  assert.equal(await readFindingsState(state), findingFingerprint([finding({ id: "gh" })]));
-  await rm(path.dirname(state), { recursive: true, force: true });
-});
-
-test("a first run with no findings is silent and later emptiness still sends when problems clear", async () => {
-  const state = await tempFile("state.findings");
-  const sent: string[] = [];
-  let current: Finding[] = [];
-  const deps = {
-    findings: async () => current,
-    readState: () => readFindingsState(state),
-    writeState: (value: string) => writeFindingsState(state, value),
-    reply: async () => "cleared",
-    send: async (text: string) => {
-      sent.push(text);
-    },
-  };
-  assert.equal(await runDaily(deps), "silent");
-  assert.deepEqual(sent, []);
-  assert.equal(await readFindingsState(state), "");
-  assert.equal(await runDaily(deps), "silent");
-  current = [finding({ id: "gh" })];
-  assert.equal(await runDaily(deps), "sent");
-  current = [];
-  assert.equal(await runDaily(deps), "sent");
-  assert.deepEqual(sent, ["cleared", "cleared"]);
-  await rm(path.dirname(state), { recursive: true, force: true });
-});
-
-test("weekly always sends /report through the agent", async () => {
-  const seen: string[] = [];
-  const sent: string[] = [];
-  await runWeekly({
-    reply: async (text) => {
-      seen.push(text);
-      return "weekly report";
-    },
-    send: async (text) => {
-      sent.push(text);
-    },
-  });
-  assert.deepEqual(seen, ["/report"]);
-  assert.deepEqual(sent, ["weekly report"]);
-  await assert.rejects(() => runWeekly({
-    reply: async () => {
-      throw new Error("model down");
-    },
-    send: async () => {
-      sent.push("should-not-send");
-    },
-  }), /model down/);
-  assert.deepEqual(sent, ["weekly report"]);
-});
-
-test("loadFindings includes only listed items with non-strong passwords", async () => {
-  const file = await tempFile("important.csv");
-  await saveImportant(file, [{ id: "weak" }, { id: "allowed" }]);
-  const findings = await loadFindings(file, {
-    listItems: async () => [
-      login({ id: "weak", name: "GitHub", strength: "Weak" }),
-      login({ id: "allowed", name: "Mail", strength: "Strong" }),
-      login({ id: "other", name: "News", strength: "VeryWeak" }),
-    ],
-  });
-  assert.deepEqual(findings.map((item) => item.id), ["weak"]);
-  assert.equal(JSON.stringify(findings).includes("pwned_count"), false);
-  await rm(path.dirname(file), { recursive: true, force: true });
 });
 
 test("node-cron schedules both jobs, serializes coincident runs, and stops both tasks", async () => {
@@ -172,17 +55,17 @@ test("node-cron schedules both jobs, serializes coincident runs, and stops both 
   assert.deepEqual(queued.map(({ stopped }) => stopped), [true, true]);
 });
 
-test("an invalid cron does not connect or start polling", async () => {
+test("an invalid cron does not connect or start polling", async (t) => {
+  const dir = await tempDataDir(t);
   let connected = false;
   let started = false;
   await assert.rejects(
-    () => main({
+    () => main(dir, {
       TELEGRAM_BOT_TOKEN: "123:abc",
       ALLOWED_CHAT_ID: "42",
       OPENAI_API_KEY: "sk-test",
       OPENAI_MODEL: "gpt-test",
       MCP_BASE_URL: "http://mcp:8080",
-      IMPORTANT_PATH: "/tmp/vault-guardian-unused/important.csv",
       DAILY_CRON: "not cron",
     }, {
       connect: async () => {
@@ -233,19 +116,17 @@ test("stopping the scheduler waits for the active run", async () => {
   assert.equal(stopped, true);
 });
 
-test("entrypoint waits for the scheduler to finish before closing", async () => {
+test("entrypoint waits for the scheduler to finish before closing", async (t) => {
   const order: string[] = [];
-  await main({
+  await main(await tempDataDir(t), {
     TELEGRAM_BOT_TOKEN: "123:abc",
     ALLOWED_CHAT_ID: "42",
     OPENAI_API_KEY: "sk-test",
     OPENAI_MODEL: "gpt-test",
     MCP_BASE_URL: "http://mcp:8080",
-    IMPORTANT_PATH: "/tmp/vault-guardian-unused/important.csv",
   }, {
     connect: async () => ({
       tools: async () => ({}),
-      listItems: async () => [],
       sync: async () => ({ synced_at: "2026-11-29T08:00:00Z", items_count: 0 }),
       status: async () => ({
         last_sync: null,
@@ -267,19 +148,17 @@ test("entrypoint waits for the scheduler to finish before closing", async () => 
   assert.deepEqual(order, ["start", "draining", "drained", "close"]);
 });
 
-test("entrypoint schedules before polling and stops after", async () => {
+test("entrypoint schedules before polling and stops after", async (t) => {
   const order: string[] = [];
-  await main({
+  await main(await tempDataDir(t), {
     TELEGRAM_BOT_TOKEN: "123:abc",
     ALLOWED_CHAT_ID: "42",
     OPENAI_API_KEY: "sk-test",
     OPENAI_MODEL: "gpt-test",
     MCP_BASE_URL: "http://mcp:8080",
-    IMPORTANT_PATH: "/tmp/vault-guardian-unused/important.csv",
   }, {
     connect: async () => ({
       tools: async () => ({}),
-      listItems: async () => [],
       sync: async () => ({ synced_at: "2026-11-29T08:00:00Z", items_count: 0 }),
       status: async () => ({
         last_sync: null,
@@ -298,16 +177,22 @@ test("entrypoint schedules before polling and stops after", async () => {
   assert.deepEqual(order, ["schedule", "start", "stop", "close"]);
 });
 
-test("the weekly run sends /report through the agent to the allowed chat", async () => {
-  const state = await tempFile("important.csv.findings");
-  const prompts: string[] = [];
+test("daily and weekly reports always generate and record only after sending", async () => {
+  assert.equal(
+    DAILY_PROMPT,
+    "Daily check. Review the current vulnerabilities in important items and write the report.",
+  );
+  const generated = { report: "generated report", memory: { vulnerabilities: [] } };
+  const calls: Array<{ text: string; prior: unknown }> = [];
   const events: string[] = [];
   const sent: Array<{ chatId: number; text: string; skipEntityDetection: boolean }> = [];
+  let dailyRun: (() => Promise<void>) | undefined;
   let weeklyRun: (() => Promise<void>) | undefined;
   const handle = watchVault({
     bot: {
       api: {
         sendRichMessage: async (chatId, rich) => {
+          events.push("send");
           sent.push({
             chatId,
             text: rich.markdown,
@@ -322,72 +207,97 @@ test("the weekly run sends /report through the agent to the allowed chat", async
     chatId: 42,
     daily: "0 8 * * *",
     weekly: "0 8 * * 1",
-    refresh: async () => { events.push("refresh"); },
-    findings: async () => [],
-    stateFile: state,
-    reply: async (text) => {
-      events.push(text);
-      prompts.push(text);
-      return "weekly body";
+    sync: async () => {
+      events.push("sync");
+    },
+    answer: async (text) => {
+      calls.push({ text, prior: undefined });
+      events.push(`generate:${text}`);
+      return {
+        text: generated.report,
+        accepted() { events.push(`record:${generated.report}`); },
+      };
     },
     schedule: (expression, run) => {
+      if (expression === "0 8 * * *") dailyRun = run;
       if (expression === "0 8 * * 1") weeklyRun = run;
       return { stop: () => {} };
     },
   });
+  await dailyRun?.();
   await weeklyRun?.();
-  await waitFor(() => sent.length > 0);
-  handle.stop();
-  assert.deepEqual(prompts, ["/report"]);
-  assert.deepEqual(events, ["refresh", "/report"]);
-  assert.deepEqual(sent, [{ chatId: 42, text: "weekly body", skipEntityDetection: true }]);
-  assert.equal(await readFindingsState(state), null);
-  await rm(path.dirname(state), { recursive: true, force: true });
+  await handle.stop();
+  assert.deepEqual(calls, [
+    { text: DAILY_PROMPT, prior: undefined },
+    { text: "/report", prior: undefined },
+  ]);
+  assert.deepEqual(sent, [
+    { chatId: 42, text: "generated report", skipEntityDetection: true },
+    { chatId: 42, text: "generated report", skipEntityDetection: true },
+  ]);
+  assert.deepEqual(events, [
+    "sync",
+    `generate:${DAILY_PROMPT}`,
+    "send",
+    "record:generated report",
+    "sync",
+    "generate:/report",
+    "send",
+    "record:generated report",
+  ]);
 });
 
-test("the daily check refreshes before reading findings", async () => {
-  const state = await tempFile("important.csv.findings");
+test("a scheduled report rejection is logged and is not sent or recorded", async () => {
   const events: string[] = [];
+  const errors: string[] = [];
+  const original = console.error;
+  console.error = (...args: unknown[]) => { errors.push(args.map(String).join(" ")); };
   let dailyRun: (() => Promise<void>) | undefined;
-  const handle = watchVault({
-    bot: {
-      api: {
-        sendRichMessage: async () => {},
-        sendMessage: async () => {},
+  try {
+    const handle = watchVault({
+      chatId: 42,
+      daily: "0 8 * * *",
+      weekly: "0 8 * * 1",
+      sync: async () => {
+        events.push("sync");
       },
-    },
-    chatId: 42,
-    daily: "0 8 * * *",
-    weekly: "0 8 * * 1",
-    refresh: async () => { events.push("refresh"); },
-    findings: async () => {
-      events.push("findings");
-      return [];
-    },
-    stateFile: state,
-    reply: async () => "unused",
-    schedule: (expression, run) => {
-      if (expression === "0 8 * * *") dailyRun = run;
-      return { stop: () => {} };
-    },
-  });
-  await dailyRun?.();
-  handle.stop();
-  assert.deepEqual(events, ["refresh", "findings"]);
-  await rm(path.dirname(state), { recursive: true, force: true });
+      answer: async (text) => {
+        events.push(`generate:${text}`);
+        throw new Error("generation failed");
+      },
+      bot: {
+        api: {
+          sendRichMessage: async () => { events.push("send"); },
+          sendMessage: async () => {},
+        },
+      },
+      schedule: (expression, run) => {
+        if (expression === "0 8 * * *") dailyRun = run;
+        return { stop: () => {} };
+      },
+    });
+    await dailyRun?.();
+    await handle.stop();
+    assert.deepEqual(events, ["sync", `generate:${DAILY_PROMPT}`]);
+    assert.deepEqual(errors, ["scheduler: Error"]);
+  } finally {
+    console.error = original;
+  }
 });
 
 test("a scheduled formatting rejection is resent as plain text", async () => {
-  const state = await tempFile("important.csv.findings");
   const sent: string[] = [];
+  const events: string[] = [];
   let weeklyRun: (() => Promise<void>) | undefined;
   const handle = watchVault({
     bot: {
       api: {
         sendRichMessage: async () => {
+          events.push("rich");
           throw formattingRejection("Bad Request: can't parse rich message");
         },
         sendMessage: async (_chatId, text) => {
+          events.push("plain");
           sent.push(String(text));
         },
       },
@@ -395,10 +305,16 @@ test("a scheduled formatting rejection is resent as plain text", async () => {
     chatId: 42,
     daily: "0 8 * * *",
     weekly: "0 8 * * 1",
-    refresh: async () => {},
-    findings: async () => [],
-    stateFile: state,
-    reply: async () => "weekly body",
+    sync: async () => {
+      events.push("sync");
+    },
+    answer: async () => {
+      events.push("generate");
+      return {
+        text: "weekly body",
+        accepted() { events.push("record"); },
+      };
+    },
     schedule: (expression, run) => {
       if (expression === "0 8 * * 1") weeklyRun = run;
       return { stop: () => {} };
@@ -406,14 +322,14 @@ test("a scheduled formatting rejection is resent as plain text", async () => {
   });
   await weeklyRun?.();
   await waitFor(() => sent.length > 0);
-  handle.stop();
+  await handle.stop();
   assert.deepEqual(sent, ["weekly body"]);
-  await rm(path.dirname(state), { recursive: true, force: true });
+  assert.deepEqual(events, ["sync", "generate", "rich", "plain", "record"]);
 });
 
 test("a scheduled non-formatting failure is logged and not resent", async () => {
-  const state = await tempFile("important.csv.findings");
   const sent: string[] = [];
+  const events: string[] = [];
   const errors: string[] = [];
   const original = console.error;
   console.error = (...args: unknown[]) => { errors.push(args.map(String).join(" ")); };
@@ -423,9 +339,11 @@ test("a scheduled non-formatting failure is logged and not resent", async () => 
       bot: {
         api: {
           sendRichMessage: async () => {
+            events.push("rich");
             throw formattingRejection("Bad Request: RICH_MESSAGE_TEXT_TOO_LONG");
           },
           sendMessage: async (_chatId, text) => {
+            events.push("plain");
             sent.push(String(text));
           },
         },
@@ -433,10 +351,16 @@ test("a scheduled non-formatting failure is logged and not resent", async () => 
       chatId: 42,
       daily: "0 8 * * *",
       weekly: "0 8 * * 1",
-      refresh: async () => {},
-      findings: async () => [],
-      stateFile: state,
-      reply: async () => "weekly body",
+      sync: async () => {
+        events.push("sync");
+      },
+      answer: async () => {
+        events.push("generate");
+        return {
+          text: "weekly body",
+          accepted() { events.push("record"); },
+        };
+      },
       schedule: (expression, run) => {
         if (expression === "0 8 * * 1") weeklyRun = run;
         return { stop: () => {} };
@@ -444,13 +368,163 @@ test("a scheduled non-formatting failure is logged and not resent", async () => 
     });
     await weeklyRun?.();
     await waitFor(() => errors.length > 0);
-    handle.stop();
+    await handle.stop();
     assert.deepEqual(sent, []);
     assert.deepEqual(errors, ["scheduler: GrammyError"]);
+    assert.deepEqual(events, ["sync", "generate", "rich"]);
   } finally {
     console.error = original;
-    await rm(path.dirname(state), { recursive: true, force: true });
   }
+});
+
+test("a scheduled sync runs inside the queue and a failure does not generate or send", async () => {
+  const events: string[] = [];
+  const errors: string[] = [];
+  const original = console.error;
+  console.error = (...args: unknown[]) => { errors.push(args.map(String).join(" ")); };
+  const queue = new SerialQueue();
+  let release: (() => void) | undefined;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  let dailyRun: (() => Promise<void>) | undefined;
+  try {
+    const handle = watchVault({
+      bot: {
+        api: {
+          sendRichMessage: async () => {
+            events.push("send");
+          },
+          sendMessage: async () => {},
+        },
+      },
+      chatId: 42,
+      daily: "0 8 * * *",
+      weekly: "0 8 * * 1",
+      sync: async () => {
+        events.push("sync");
+        await gate;
+      },
+      answer: async () => {
+        events.push("generate");
+        return { text: "report", accepted() { events.push("record"); } };
+      },
+      queue,
+      schedule: (expression, run) => {
+        if (expression === "0 8 * * *") dailyRun = run;
+        return { stop: () => {} };
+      },
+    });
+    const running = dailyRun?.();
+    await waitFor(() => events.includes("sync"));
+    let userStarted = false;
+    const user = queue.enqueue(async () => {
+      userStarted = true;
+      events.push("user");
+    });
+    await delay(20);
+    assert.equal(userStarted, false);
+    assert.deepEqual(events, ["sync"]);
+    release?.();
+    await running;
+    await user;
+    await handle.stop();
+    assert.deepEqual(events, ["sync", "generate", "send", "record", "user"]);
+
+    events.length = 0;
+    errors.length = 0;
+    let failedRun: (() => Promise<void>) | undefined;
+    const failed = watchVault({
+      bot: {
+        api: {
+          sendRichMessage: async () => {
+            events.push("send");
+          },
+          sendMessage: async () => {},
+        },
+      },
+      chatId: 42,
+      daily: "0 8 * * *",
+      weekly: "0 8 * * 1",
+      sync: async () => {
+        throw new Error("sync failed");
+      },
+      answer: async () => {
+        events.push("generate");
+        return { text: "report", accepted() { events.push("record"); } };
+      },
+      schedule: (expression, run) => {
+        if (expression === "0 8 * * *") failedRun = run;
+        return { stop: () => {} };
+      },
+    });
+    await failedRun?.();
+    await failed.stop();
+    assert.deepEqual(events, []);
+    assert.deepEqual(errors, ["scheduler: Error"]);
+  } finally {
+    console.error = original;
+  }
+});
+
+test("entrypoint scheduled jobs sync before generating", async (t) => {
+  const events: string[] = [];
+  let dailyRun: (() => Promise<void>) | undefined;
+  let weeklyRun: (() => Promise<void>) | undefined;
+  await main(await tempDataDir(t), {
+    TELEGRAM_BOT_TOKEN: "123:abc",
+    ALLOWED_CHAT_ID: "42",
+    OPENAI_API_KEY: "sk-test",
+    OPENAI_MODEL: "gpt-test",
+    MCP_BASE_URL: "http://mcp:8080",
+  }, {
+    connect: async () => ({
+      tools: async () => ({}),
+      sync: async () => {
+        events.push("sync");
+        return { synced_at: "2026-11-29T08:00:00Z", items_count: 1 };
+      },
+      status: async () => ({
+        last_sync: "2026-11-29T08:00:00Z",
+        cache_age_minutes: 0,
+        items_in_cache: 1,
+        bw_status: "unlocked" as const,
+      }),
+      close: async () => {},
+    }),
+    generate: async (request) => {
+      events.push(`generate:${request.messages.at(-1)?.content}`);
+      return {
+        text: "scheduled report",
+        output: { report: "scheduled report", memory: { vulnerabilities: [] } },
+      };
+    },
+    languageModel: () => ({}) as LanguageModel,
+    cron: (expression, run) => {
+      if (expression === "0 8 * * *") dailyRun = run;
+      if (expression === "0 8 * * 1") weeklyRun = run;
+      return { stop: () => {} };
+    },
+    start: async (bot) => {
+      bot.api.config.use(async (_prev, method) => {
+        events.push(method);
+        return {
+          ok: true,
+          result: { message_id: 50, date: 1, chat: { id: 42, type: "private", first_name: "Danil" } },
+        } as Awaited<ReturnType<typeof _prev>>;
+      });
+      await dailyRun?.();
+      await weeklyRun?.();
+    },
+  });
+  assert.deepEqual(events, [
+    "sync",
+    `generate:${DAILY_PROMPT}`,
+    "sendRichMessage",
+    "sync",
+    "generate:/report",
+    "sendRichMessage",
+  ]);
 });
 
 function formattingRejection(description: string): GrammyError {
@@ -461,35 +535,10 @@ function formattingRejection(description: string): GrammyError {
   }, "sendRichMessage", {});
 }
 
-function finding(overrides: Partial<Finding> & { id: string }): Finding {
-  return {
-    name: "GitHub",
-    note: "",
-    masked_username: "d***l@gmail.com",
-    folder: null,
-    strength: "Weak",
-    age_days: 1,
-    recommendation: "change",
-    ...overrides,
-  };
-}
-
-function login(overrides: Partial<Login> & Pick<Login, "id" | "name">): Login {
-  return {
-    masked_username: "d***l@gmail.com",
-    folder: null,
-    age_days: 1,
-    length: 8,
-    entropy: 10,
-    strength: "Weak",
-    hash: "abc",
-    ...overrides,
-  };
-}
-
-async function tempFile(name: string): Promise<string> {
+async function tempDataDir(t: TestContext): Promise<string> {
   const dir = await mkdtemp(path.join(tmpdir(), "vault-guardian-"));
-  return path.join(dir, name);
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  return dir;
 }
 
 function delay(ms: number): Promise<void> {

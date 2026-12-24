@@ -1,6 +1,4 @@
 .git
 .env
 .env.*
-!.env.example
-bw-mcp
-cmd/bw-mcp/bw-mcp
+node_modules/

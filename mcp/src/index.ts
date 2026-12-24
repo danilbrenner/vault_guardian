@@ -1,0 +1,57 @@
+import path from "node:path";
+import { SpanStatusCode } from "@opentelemetry/api";
+import { bitwardenCli } from "./bw/cli.ts";
+import { execRunner } from "./bw/runner.ts";
+import { VaultCache } from "./cache/cache.ts";
+import { ImportantStore } from "./important/important-store.ts";
+import { fileSource } from "./secrets/secrets.ts";
+import { createMcpHttpServer, mcpPath } from "./server/server.ts";
+import { setupTelemetry, startServe } from "./telemetry/telemetry.ts";
+
+function listenAddress(address: string) {
+  const match = /^(?:(?:\[([^\]]+)\]|([^:]*)):)?(\d+)$/.exec(address);
+  if (!match || Number(match[3]) > 65_535) throw new Error("invalid MCP listen address");
+  return { host: match[1] || match[2] || undefined, port: Number(match[3]) };
+}
+
+async function run() {
+  const address = listenAddress(process.env.MCP_ADDR || ":8080");
+  const telemetry = setupTelemetry();
+  const span = startServe();
+  const cli = bitwardenCli(execRunner(), process.env.BW_DATA_DIR || "/var/lib/bw");
+  const cache = new VaultCache(cli, fileSource(process.env.BW_SECRETS_DIR || "/run/secrets"));
+  const stop = new AbortController();
+  const onSignal = () => stop.abort();
+  let important: ImportantStore | undefined;
+
+  try {
+    const mcpDir = process.env.BW_MCP_DIR || "/var/lib/bw-mcp";
+    important = new ImportantStore(path.join(mcpDir, "bw-mcp.db"));
+    const { http, close } = createMcpHttpServer(cache, important);
+    process.once("SIGINT", onSignal);
+    process.once("SIGTERM", onSignal);
+    await new Promise<void>((resolve, reject) => {
+      http.once("error", reject);
+      stop.signal.addEventListener("abort", () => { void close().then(resolve, reject); }, { once: true });
+      http.listen(address, () => {
+        console.info("MCP server listening", { endpoint: mcpPath });
+      });
+    });
+  } catch (error) {
+    span.setStatus({ code: SpanStatusCode.ERROR, message: "MCP serve failed" });
+    throw error;
+  } finally {
+    process.removeListener("SIGINT", onSignal);
+    process.removeListener("SIGTERM", onSignal);
+    span.end();
+    await telemetry.shutdown().catch(() => console.warn("telemetry shutdown failed"));
+    important?.close();
+  }
+}
+
+try {
+  await run();
+} catch (error) {
+  console.error("bw-mcp: server failed:", error);
+  process.exitCode = 1;
+}

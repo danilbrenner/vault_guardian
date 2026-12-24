@@ -5,12 +5,17 @@ import { Bot, GrammyError, type Context } from "grammy";
 import type { BotCommand, Message, MessageEntity, ReplyParameters } from "grammy/types";
 
 import type { ChatMessage } from "../agent/reply.ts";
+import type { MessageAnswer, MessageDraft } from "../agent/messages.ts";
 import type { Queue } from "../conversation/queue.ts";
-import type { ConversationStore, IncomingMessage } from "../conversation/store.ts";
+import type { ConversationStore, IncomingMessage, Turn } from "../conversation/store.ts";
 import { allowOnly, type DropLog } from "./allowlist.ts";
 import { registerCommands } from "./commands.ts";
 
-export type Reply = (text: string, prior?: ChatMessage[]) => Promise<string>;
+export type Reply = (
+  text: string,
+  prior?: ChatMessage[],
+  draft?: MessageDraft,
+) => Promise<string | MessageAnswer>;
 
 export type OutgoingOptions = {
   reply_parameters?: ReplyParameters;
@@ -107,30 +112,24 @@ async function handleText(
   let replySent = false;
 
   try {
-    const started = options.conversation
-      ? options.conversation.begin(incomingMessage(message, message.text))
-      : undefined;
-
-    if (started?.status === "done") return;
+    const turn = beginTurn(options.conversation, incomingMessage(message, message.text));
+    if (!turn) return;
 
     await reactSafely(ctx, "👀");
 
-    const reply = started?.status === "ready"
-      ? started.reply
-      : await options.reply(message.text, started?.status === "pending" ? started.prior : undefined);
+    const answer = asAnswer(await options.reply(message.text, turn.prior, turn.draft));
+    if (answer.stage) turn.stage?.(answer.text);
 
-    if (started?.status === "pending") options.conversation?.stage(message.message_id, reply);
-
-    const sentId = await sendFormatted(ctx.api, message.chat.id, reply, { reply_parameters: replyParameters });
+    const sentId = await sendFormatted(ctx.api, message.chat.id, answer.text, { reply_parameters: replyParameters });
     replySent = true;
 
-    if (options.conversation) {
-      if (sentId === undefined) throw new Error("telegram send did not return a message id");
-      options.conversation.commit({
-        messageId: sentId,
-        text: reply,
-        replyToId: message.message_id,
-      });
+    try {
+      answer.accepted();
+    } finally {
+      if (turn.commit) {
+        if (sentId === undefined) throw new Error("telegram send did not return a message id");
+        turn.commit({ messageId: sentId, text: answer.text });
+      }
     }
 
     await reactSafely(ctx, "👍");
@@ -144,6 +143,18 @@ async function handleText(
       }
     }
   }
+}
+
+function asAnswer(result: string | MessageAnswer): MessageAnswer {
+  if (typeof result === "string") return { text: result, stage: true, accepted() {} };
+  return result;
+}
+
+const untrackedTurn: Turn = {};
+
+function beginTurn(conversation: ConversationStore | undefined, incoming: IncomingMessage): Turn | undefined {
+  if (!conversation) return untrackedTurn;
+  return conversation.begin(incoming);
 }
 
 function incomingMessage(message: Message, text: string): IncomingMessage {

@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { test } from "node:test";
 
 import type { LanguageModel, ToolSet } from "ai";
@@ -8,7 +11,7 @@ import type { BotFullInfo, Update } from "grammy/types";
 import type { ReplyRequest } from "./agent/reply.ts";
 import { DAILY_PROMPT } from "./schedule/schedule.ts";
 import { ConfigError } from "./env.ts";
-import { HELP_TEXT } from "./agent/reply.ts";
+import { HELP_TEXT } from "./agent/messages.ts";
 import { main } from "./app.ts";
 import type { DropLog } from "./telegram/allowlist.ts";
 import { createBot } from "./telegram/telegram.ts";
@@ -20,7 +23,6 @@ const readyEnv = {
   OPENAI_API_KEY: "sk-test",
   OPENAI_MODEL: "gpt-test",
   MCP_BASE_URL: "http://mcp:8080",
-  IMPORTANT_PATH: "/tmp/vault-guardian-unused/important.csv",
 };
 
 const botInfo: BotFullInfo = {
@@ -45,7 +47,7 @@ const botInfo: BotFullInfo = {
 test("a missing token fails closed and does not start polling", async () => {
   let started = false;
   await assert.rejects(
-    () => main({}, {
+    () => runMain({}, {
       start: async () => {
         started = true;
       },
@@ -57,14 +59,13 @@ test("a missing token fails closed and does not start polling", async () => {
 
 test("entrypoint uses the token from the environment and starts polling", async () => {
   let token = "";
-  await main(
+  await runMain(
     {
       TELEGRAM_BOT_TOKEN: " 123:from-env ",
       ALLOWED_CHAT_ID: "42",
       OPENAI_API_KEY: "sk-test",
       OPENAI_MODEL: "gpt-test",
       MCP_BASE_URL: "http://mcp:8080",
-      IMPORTANT_PATH: "/tmp/vault-guardian-unused/important.csv",
     },
     {
       start: async (bot) => {
@@ -72,7 +73,6 @@ test("entrypoint uses the token from the environment and starts polling", async 
       },
       connect: async () => ({
         tools: async () => ({}),
-        listItems: async () => [],
         sync: async () => ({ synced_at: "2026-11-29T08:00:00Z", items_count: 0 }),
         status: async () => ({
           last_sync: null,
@@ -90,11 +90,10 @@ test("entrypoint uses the token from the environment and starts polling", async 
 test("entrypoint passes its shutdown signal to the polling lifecycle", async () => {
   const controller = new AbortController();
   let received: AbortSignal | undefined;
-  await main(readyEnv, {
+  await runMain(readyEnv, {
     shutdownSignal: controller.signal,
     connect: async () => ({
       tools: async () => ({}),
-      listItems: async () => [],
       sync: async () => ({ synced_at: "2026-11-29T08:00:00Z", items_count: 0 }),
       status: async () => ({
         last_sync: null,
@@ -114,7 +113,7 @@ test("entrypoint passes its shutdown signal to the polling lifecycle", async () 
 test("a missing chat id does not start polling", async () => {
   let started = false;
   await assert.rejects(
-    () => main({ TELEGRAM_BOT_TOKEN: "123:abc" }, {
+    () => runMain({ TELEGRAM_BOT_TOKEN: "123:abc" }, {
       start: async () => {
         started = true;
       },
@@ -126,14 +125,13 @@ test("a missing chat id does not start polling", async () => {
 
 test("entrypoint uses ALLOWED_CHAT_ID and drops other chats", async () => {
   let bot: Bot | undefined;
-  await main(
+  await runMain(
     {
       TELEGRAM_BOT_TOKEN: "123:from-env",
       ALLOWED_CHAT_ID: "-100",
       OPENAI_API_KEY: "sk-test",
       OPENAI_MODEL: "gpt-test",
       MCP_BASE_URL: "http://mcp:8080",
-      IMPORTANT_PATH: "/tmp/vault-guardian-unused/important.csv",
     },
     {
       start: async (started) => {
@@ -141,7 +139,6 @@ test("entrypoint uses ALLOWED_CHAT_ID and drops other chats", async () => {
       },
       connect: async () => ({
         tools: async () => ({}),
-        listItems: async () => [],
         sync: async () => ({ synced_at: "2026-11-29T08:00:00Z", items_count: 0 }),
         status: async () => ({
           last_sync: null,
@@ -163,7 +160,7 @@ test("entrypoint uses ALLOWED_CHAT_ID and drops other chats", async () => {
 test("a missing model config does not start polling", async () => {
   let started = false;
   await assert.rejects(
-    () => main({
+    () => runMain({
       TELEGRAM_BOT_TOKEN: "123:abc",
       ALLOWED_CHAT_ID: "42",
       OPENAI_API_KEY: "sk-test",
@@ -178,7 +175,7 @@ test("a missing model config does not start polling", async () => {
 
   started = false;
   await assert.rejects(
-    () => main({
+    () => runMain({
       TELEGRAM_BOT_TOKEN: "123:abc",
       ALLOWED_CHAT_ID: "42",
     }, {
@@ -195,7 +192,7 @@ test("a missing MCP base URL does not connect or start polling", async () => {
   let started = false;
   let connected = false;
   await assert.rejects(
-    () => main({
+    () => runMain({
       TELEGRAM_BOT_TOKEN: "123:abc",
       ALLOWED_CHAT_ID: "42",
       OPENAI_API_KEY: "sk-test",
@@ -220,12 +217,11 @@ test("entrypoint exposes vault tools and does not add a command handler", async 
   const requests: ReplyRequest[] = [];
   let endpoint = "";
   let closed = false;
-  await main(chatEnv(), {
+  await runMain(readyEnv, {
     connect: async (url) => {
       endpoint = url;
       return {
         tools: async () => tools,
-        listItems: async () => [],
         sync: async () => ({ synced_at: "2026-11-29T08:00:00Z", items_count: 0 }),
         status: async () => ({
           last_sync: null,
@@ -240,7 +236,7 @@ test("entrypoint exposes vault tools and does not add a command handler", async 
     },
     generate: async (input) => {
       requests.push(input);
-      return { text: "locked" };
+      return { text: "", output: { report: "locked", memory: { vulnerabilities: [] } } };
     },
     languageModel: () => ({}) as LanguageModel,
     start: async (bot) => {
@@ -252,17 +248,17 @@ test("entrypoint exposes vault tools and does not add a command handler", async 
   assert.equal(requests.length, 1);
   assert.deepEqual(requests[0]?.messages, [{ role: "user", content: "/report" }]);
   assert.equal(requests[0]?.tools?.cache_status, tools.cache_status);
-  assert.equal(typeof requests[0]?.tools?.get_report_prompt?.execute, "function");
+  assert.ok(requests[0]?.output);
+  assert.equal(requests[0]?.tools?.get_report_prompt, undefined);
   assert.equal(closed, true);
 });
 
 test("entrypoint answers direct commands without a model call", async () => {
   const requests: ReplyRequest[] = [];
   const vaultCalls: string[] = [];
-  await main(chatEnv(), {
+  await runMain(readyEnv, {
     connect: async () => ({
       tools: async () => ({}),
-      listItems: async () => [],
       sync: async () => {
         vaultCalls.push("sync");
         return { synced_at: "2026-11-29T08:00:00Z", items_count: 247 };
@@ -280,7 +276,9 @@ test("entrypoint answers direct commands without a model call", async () => {
     }),
     generate: async (input) => {
       requests.push(input);
-      return { text: "from-model" };
+      return input.output
+        ? { text: "", output: { report: "from-model", memory: { vulnerabilities: [] } } }
+        : { text: "from-model" };
     },
     languageModel: () => ({}) as LanguageModel,
     start: async (bot) => {
@@ -326,7 +324,7 @@ test("entrypoint answers direct commands without a model call", async () => {
 test("a failed vault connection does not start polling and a failed start still closes", async () => {
   let started = false;
   await assert.rejects(
-    () => main(readyEnv, {
+    () => runMain(readyEnv, {
       start: async () => {
         started = true;
       },
@@ -340,12 +338,11 @@ test("a failed vault connection does not start polling and a failed start still 
 
   let closed = false;
   await assert.rejects(
-    () => main(readyEnv, {
+    () => runMain(readyEnv, {
       connect: async () => ({
         tools: async () => {
           throw new Error("tools failed");
         },
-        listItems: async () => [],
         sync: async () => ({ synced_at: "2026-11-29T08:00:00Z", items_count: 0 }),
         status: async () => ({
           last_sync: null,
@@ -369,7 +366,6 @@ test("a failed vault connection does not start polling and a failed start still 
 function fakeSession(): VaultSession {
   return {
     tools: async () => ({ list_items: { description: "list" } }) as unknown as ToolSet,
-    listItems: async () => [],
     sync: async () => ({ synced_at: "2026-11-29T08:00:00Z", items_count: 0 }),
     status: async () => ({
       last_sync: null,
@@ -479,14 +475,17 @@ async function capture(
 }
 
 let sentId = 1_000;
-let chatEnvSeq = 0;
 
-function chatEnv() {
-  chatEnvSeq += 1;
-  return {
-    ...readyEnv,
-    IMPORTANT_PATH: `/tmp/vault-guardian-index-${process.pid}-${chatEnvSeq}/important.csv`,
-  };
+async function runMain(
+  env: NodeJS.ProcessEnv,
+  deps: Parameters<typeof main>[2] = {},
+): Promise<void> {
+  const dataDir = await mkdtemp(path.join(tmpdir(), "vault-guardian-index-"));
+  try {
+    await main(dataDir, env, deps);
+  } finally {
+    await rm(dataDir, { recursive: true, force: true });
+  }
 }
 
 function textUpdate(text: string, chatId: number, messageId = 10): Update {

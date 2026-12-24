@@ -4,14 +4,14 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
-import { DatabaseSync } from "node:sqlite";
 
 import type { BotFullInfo, Update } from "grammy/types";
 
 import { DAILY_PROMPT, watchVault } from "../schedule/schedule.ts";
 import { createBot } from "../telegram/telegram.ts";
 import { SerialQueue } from "./queue.ts";
-import { chainsDbPath, openConversation, type ConversationStore } from "./store.ts";
+import { agentDbPath, openDatabase } from "../storage/db.ts";
+import { openConversation, type ConversationStore } from "./store.ts";
 
 const botInfo: BotFullInfo = {
   id: 1,
@@ -37,12 +37,13 @@ test("the database and its directory are private to this user", async () => {
   const data = path.join(dir, "data");
   mkdirSync(data, { mode: 0o755 });
   const file = path.join(data, "vault-guardian.db");
-  const store = openConversation(file, 42);
+  const db = openDatabase(file);
+  const store = openConversation(db, 42);
   try {
     assert.equal(statSync(data).mode & 0o777, 0o700);
     assert.equal(statSync(file).mode & 0o777, 0o600);
   } finally {
-    store.close();
+    db.close();
     await rm(dir, { recursive: true, force: true });
   }
 });
@@ -50,13 +51,15 @@ test("the database and its directory are private to this user", async () => {
 test("message ids from another chat do not collide or leak", async () => {
   const dir = await mkdtemp(path.join(tmpdir(), "vault-guardian-chats-"));
   const file = path.join(dir, "vault-guardian.db");
-  const first = openConversation(file, 42);
+  const firstDb = openDatabase(file);
+  const first = openConversation(firstDb, 42);
   try {
     first.insert(row(1, null, "user", "secret from the old chat"));
   } finally {
-    first.close();
+    firstDb.close();
   }
-  const second = openConversation(file, 99);
+  const secondDb = openDatabase(file);
+  const second = openConversation(secondDb, 99);
   try {
     assert.deepEqual(second.list(), []);
     assert.deepEqual(second.chain(1), []);
@@ -64,59 +67,21 @@ test("message ids from another chat do not collide or leak", async () => {
     assert.deepEqual(second.chain(1).map((item) => item.message), ["new chat"]);
     assert.equal(JSON.stringify(second.list()).includes("secret from the old chat"), false);
   } finally {
-    second.close();
+    secondDb.close();
   }
-  const again = openConversation(file, 42);
+  const againDb = openDatabase(file);
+  const again = openConversation(againDb, 42);
   try {
     assert.deepEqual(again.chain(1).map((item) => item.message), ["secret from the old chat"]);
   } finally {
-    again.close();
+    againDb.close();
     await rm(dir, { recursive: true, force: true });
   }
 });
 
-test("an unscoped database is attributed to the chat that opens it", async () => {
-  const dir = await mkdtemp(path.join(tmpdir(), "vault-guardian-migrate-"));
-  const file = path.join(dir, "vault-guardian.db");
-  const legacy = new DatabaseSync(file);
-  legacy.exec(`
-    CREATE TABLE messages (
-      message_id INTEGER PRIMARY KEY,
-      reply_to_id INTEGER,
-      role TEXT NOT NULL,
-      message TEXT NOT NULL,
-      received_at TEXT NOT NULL
-    )
-  `);
-  legacy.prepare("INSERT INTO messages (message_id, reply_to_id, role, message, received_at) VALUES (?, ?, ?, ?, ?)").run(
-    1,
-    null,
-    "user",
-    "old secret",
-    "2026-12-12T00:00:00.000Z",
-  );
-  legacy.close();
-  const owner = openConversation(file, 42);
-  try {
-    assert.deepEqual(owner.chain(1).map((item) => item.message), ["old secret"]);
-  } finally {
-    owner.close();
-  }
-  const other = openConversation(file, 7);
-  try {
-    assert.deepEqual(other.chain(1), []);
-    assert.equal(JSON.stringify(other.list()).includes("old secret"), false);
-    other.insert(row(1, null, "user", "other chat"));
-    assert.deepEqual(other.chain(1).map((item) => item.message), ["other chat"]);
-  } finally {
-    other.close();
-    await rm(dir, { recursive: true, force: true });
-  }
-});
-
-test("the database sits next to the important-item CSV", () => {
+test("the database lives in the agent data directory", () => {
   assert.equal(
-    chainsDbPath("/var/lib/vault-guardian/important.csv"),
+    agentDbPath("/var/lib/vault-guardian"),
     "/var/lib/vault-guardian/vault-guardian.db",
   );
 });
@@ -140,7 +105,6 @@ test("a parent walk loads only that chain and a fork does not include the other 
     assert.equal(store.chain(6).some((item) => item.messageId === 4), false);
     assert.deepEqual(store.chain(99), []);
   } finally {
-    store.close();
     await cleanup();
   }
 });
@@ -154,7 +118,6 @@ test("a cycle stops the parent walk", async () => {
     assert.deepEqual(store.chain(1).map((item) => item.messageId), [2, 1]);
     assert.deepEqual(store.chain(5).map((item) => item.messageId), [5]);
   } finally {
-    store.close();
     await cleanup();
   }
 });
@@ -180,7 +143,6 @@ test("a missing parent is stored so the next reply keeps that ancestor", async (
     }]);
     assert.deepEqual(store.priorMessages(null), []);
   } finally {
-    store.close();
     await cleanup();
   }
 });
@@ -226,7 +188,6 @@ test("a replayed update resumes a stored turn instead of sending a failure reply
     assert.equal(store.list().filter((item) => item.role === "user").length, 1);
     assert.equal(store.list().some((item) => item.message === "I couldn't complete that request. Please try again."), false);
   } finally {
-    store.close();
     await cleanup();
   }
 });
@@ -237,7 +198,8 @@ test("a completed turn is not repeated and a stored reply is sent without anothe
     let calls = 0;
     const bot = createBot("123:test", {
       allowedChatId: 42,
-      reply: async () => {
+      reply: async (_text, _prior, draft) => {
+        if (draft) return draft.text;
         calls += 1;
         return "from the model";
       },
@@ -273,7 +235,6 @@ test("a completed turn is not repeated and a stored reply is sent without anothe
     assert.deepEqual(sent, ["already answered"]);
     assert.equal(store.list().some((item) => item.role === "assistant" && item.message === "already answered"), true);
   } finally {
-    store.close();
     await cleanup();
   }
 });
@@ -297,7 +258,6 @@ test("a failed send keeps the user row and does not store the reply or the failu
     assert.deepEqual(store.list().map((item) => item.message), ["what is weak?"]);
     assert.equal(store.list().some((item) => item.role === "assistant"), false);
   } finally {
-    store.close();
     await cleanup();
   }
 });
@@ -318,7 +278,6 @@ test("a rejected generation keeps the user row and does not store the failure se
     assert.deepEqual(store.list().map((item) => item.message), ["make this one important"]);
     assert.equal(store.list().some((item) => item.role === "assistant"), false);
   } finally {
-    store.close();
     await cleanup();
   }
 });
@@ -360,7 +319,6 @@ test("a reply passes the stored chain and not the other fork", async () => {
     assert.equal(saved.at(-1)?.replyToId, 6);
     assert.equal(saved.some((item) => item.messageId === 4), false);
   } finally {
-    store.close();
     await cleanup();
   }
 });
@@ -402,7 +360,6 @@ test("a direct command is stored so a later reply keeps that path", async () => 
       ],
     });
   } finally {
-    store.close();
     await cleanup();
   }
 });
@@ -430,7 +387,6 @@ test("a reply to a rich message uses its text when text and caption are absent",
       prior: [{ role: "assistant", content: "GitHub is weak." }],
     }]);
   } finally {
-    store.close();
     await cleanup();
   }
 });
@@ -438,12 +394,16 @@ test("a reply to a rich message uses its text when text and caption are absent",
 test("a sent report is stored without its prompt or a parent", async () => {
   const { store, cleanup } = await tempStore();
   const prompts: string[] = [];
+  const events: string[] = [];
   let weeklyRun: (() => Promise<void>) | undefined;
   try {
     const handle = watchVault({
       bot: {
         api: {
-          sendRichMessage: async () => ({ message_id: 20 }),
+          sendRichMessage: async () => {
+            events.push("send");
+            return { message_id: 20 };
+          },
           sendMessage: async () => {
             throw new Error("plain send");
           },
@@ -452,15 +412,18 @@ test("a sent report is stored without its prompt or a parent", async () => {
       chatId: 42,
       daily: "0 8 * * *",
       weekly: "0 8 * * 1",
-      refresh: async () => {},
-      findings: async () => [],
-      stateFile: path.join(tmpdir(), "unused.findings"),
-      reply: async (text) => {
+      sync: async () => {},
+      answer: async (text) => {
         prompts.push(text);
-        return "1. GitHub (d***l@gmail.com) is weak.";
+        const reply = "1. GitHub (d***l@gmail.com) is weak.";
+        return {
+          text: reply,
+          accepted() { events.push(`record:${reply}`); },
+        };
       },
       rememberSent: (messageId, text) => {
         store.recordReport(messageId, text, "2026-12-12T08:00:00.000Z");
+        events.push("remember");
       },
       schedule: (expression, run) => {
         if (expression === "0 8 * * 1") weeklyRun = run;
@@ -468,8 +431,9 @@ test("a sent report is stored without its prompt or a parent", async () => {
       },
     });
     await weeklyRun?.();
-    handle.stop();
+    await handle.stop();
     assert.deepEqual(prompts, ["/report"]);
+    assert.deepEqual(events, ["send", "record:1. GitHub (d***l@gmail.com) is weak.", "remember"]);
     assert.deepEqual(store.list(), [{
       messageId: 20,
       replyToId: null,
@@ -480,7 +444,6 @@ test("a sent report is stored without its prompt or a parent", async () => {
     assert.equal(JSON.stringify(store.list()).includes(DAILY_PROMPT), false);
     assert.equal(JSON.stringify(store.list()).includes("/report"), false);
   } finally {
-    store.close();
     await cleanup();
   }
 });
@@ -504,13 +467,11 @@ test("the next turn waits, including a scheduled report", async () => {
     chatId: 42,
     daily: "0 8 * * *",
     weekly: "0 8 * * 1",
-    refresh: async () => {},
-    findings: async () => [],
-    stateFile: path.join(tmpdir(), "unused-queue.findings"),
-    reply: async () => {
+    sync: async () => {},
+    answer: async () => {
       weeklyStarted = true;
       await gate;
-      return "report";
+      return { text: "report", accepted() {} };
     },
     queue,
     schedule: (expression, run) => {
@@ -606,10 +567,14 @@ async function tempStore(
   now?: () => string,
 ): Promise<{ store: ConversationStore; cleanup: () => Promise<void> }> {
   const dir = await mkdtemp(path.join(tmpdir(), "vault-guardian-chains-"));
-  const store = openConversation(path.join(dir, "vault-guardian.db"), 42, now);
+  const db = openDatabase(path.join(dir, "vault-guardian.db"));
+  const store = openConversation(db, 42, now);
   return {
     store,
-    cleanup: () => rm(dir, { recursive: true, force: true }),
+    cleanup: async () => {
+      db.close();
+      await rm(dir, { recursive: true, force: true });
+    },
   };
 }
 

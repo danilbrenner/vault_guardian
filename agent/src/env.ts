@@ -1,7 +1,11 @@
 // Required configuration is read from the process environment.
 // The dotenv CLI loads .env before the process starts. This module does not.
 
+import path from "node:path";
+
 const INTEGER = /^-?\d+$/;
+
+export const DEFAULT_AGENT_DATA_DIR = "/var/lib/vault-guardian";
 
 export class ConfigError extends Error {
   constructor(message: string) {
@@ -60,12 +64,27 @@ export function mcpEndpoint(env: NodeJS.ProcessEnv): string {
   return `${url.origin}/mcp`;
 }
 
-export function importantPath(env: NodeJS.ProcessEnv): string {
-  const raw = env.IMPORTANT_PATH;
-  if (raw === undefined || raw.trim() === "") {
-    throw new ConfigError("IMPORTANT_PATH is required");
-  }
-  return raw.trim();
+export function agentDataDir(env: NodeJS.ProcessEnv): string {
+  const configured = env.AGENT_DATA_DIR;
+  if (configured === undefined) return DEFAULT_AGENT_DATA_DIR;
+  const trimmed = configured.trim();
+  if (trimmed === "") throw new ConfigError("AGENT_DATA_DIR is empty");
+  const dir = normalizeDir(trimmed);
+  if (!path.isAbsolute(dir)) return dir;
+  if (!isVarDir(dir)) throw new ConfigError("AGENT_DATA_DIR must be a directory under /var");
+  return dir;
+}
+
+function normalizeDir(dir: string): string {
+  const normalized = path.normalize(dir);
+  return normalized.length > 1 ? normalized.replace(/\/+$/, "") : normalized;
+}
+
+function isVarDir(dir: string): boolean {
+  return dir === "/var"
+    || dir.startsWith("/var/")
+    || dir === "/private/var"
+    || dir.startsWith("/private/var/");
 }
 
 export function dailyCron(env: NodeJS.ProcessEnv): string {

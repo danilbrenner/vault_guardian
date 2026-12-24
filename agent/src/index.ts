@@ -5,6 +5,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 
 import { main } from "./app.ts";
+import { agentDataDir } from "./env.ts";
 import { registerShutdownSignals } from "./signals.ts";
 import { shutdownAgentTelemetry, startAgentTelemetry } from "./telemetry.ts";
 
@@ -18,7 +19,7 @@ if (isDirectRun()) {
   const shutdown = registerShutdownSignals();
   try {
     const telemetry = startAgentTelemetry();
-    main(process.env, { shutdownSignal: shutdown.signal })
+    main(agentDataDir(process.env), process.env, { shutdownSignal: shutdown.signal })
       .catch((err: unknown) => {
         const kind = err instanceof Error ? "Error" : "UnknownError";
         console.error(`agent: startup failed (${kind})`);
