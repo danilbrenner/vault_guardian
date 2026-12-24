@@ -4,7 +4,16 @@ import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { allowedChatId, ConfigError, mcpEndpoint, openaiApiKey, openaiModel, telegramToken } from "./env.ts";
+import {
+  agentDataDir,
+  allowedChatId,
+  ConfigError,
+  DEFAULT_AGENT_DATA_DIR,
+  mcpEndpoint,
+  openaiApiKey,
+  openaiModel,
+  telegramToken,
+} from "./env.ts";
 
 test("TELEGRAM_BOT_TOKEN is required and trimmed", () => {
   assert.throws(() => telegramToken({}), ConfigError);
@@ -48,6 +57,24 @@ test("MCP_BASE_URL is required and becomes the streamable HTTP endpoint", () => 
   assert.throws(() => mcpEndpoint({ MCP_BASE_URL: "http://mcp:8080?token=1" }), ConfigError);
   assert.equal(mcpEndpoint({ MCP_BASE_URL: " http://mcp:8080/ " }), "http://mcp:8080/mcp");
   assert.equal(mcpEndpoint({ MCP_BASE_URL: "https://vault.internal" }), "https://vault.internal/mcp");
+});
+
+test("AGENT_DATA_DIR selects the database directory under /var", () => {
+  assert.equal(agentDataDir({}), DEFAULT_AGENT_DATA_DIR);
+  assert.equal(agentDataDir({ AGENT_DATA_DIR: " /var/lib/custom/ " }), "/var/lib/custom");
+  assert.equal(agentDataDir({ AGENT_DATA_DIR: "/private/var/lib/vault-guardian" }), "/private/var/lib/vault-guardian");
+  assert.throws(() => agentDataDir({ AGENT_DATA_DIR: "  " }), ConfigError);
+  assert.throws(() => agentDataDir({ AGENT_DATA_DIR: "." }), ConfigError);
+  assert.throws(() => agentDataDir({ AGENT_DATA_DIR: "/srv/agent" }), ConfigError);
+  assert.throws(() => agentDataDir({ AGENT_DATA_DIR: "/var/../etc" }), ConfigError);
+  assert.equal(agentDataDir({ IMPORTANT_PATH: "important.csv" }), DEFAULT_AGENT_DATA_DIR);
+  assert.equal(agentDataDir({
+    AGENT_DATA_DIR: "/var/lib/vault-guardian",
+    IMPORTANT_PATH: "/tmp/important.csv",
+  }), "/var/lib/vault-guardian");
+  const source = readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), "index.ts"), "utf8");
+  assert.match(source, /agentDataDir\(process\.env\)/);
+  assert.equal(source.includes('"/var/lib/vault-guardian"'), false);
 });
 
 test("runtime dependencies include the bot, AI, cron, and data libraries", () => {

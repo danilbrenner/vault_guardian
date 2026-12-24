@@ -23,7 +23,7 @@ A group or channel has its own id, usually a negative number. Your user id will 
 
 The bot does not start without `ALLOWED_CHAT_ID`. After it is running, a message from any other chat is ignored and that chat id is logged.
 
-The bot sends one completed reply at a time and does not stream. A reply continues that chain, and the model sees the whole path. A message that is not a reply has no prior context. Chains and report memory are stored in `/var/lib/vault-guardian/vault-guardian.db` and survive a restart. Report memory belongs to `ALLOWED_CHAT_ID`; changing that chat does not reuse the previous vulnerability IDs. Set `OPENAI_API_KEY` and `OPENAI_MODEL` in `agent/.env`. Copy `agent/.env.example` to `agent/.env`. The process does not start if either value is missing. It never asks for a password.
+The bot sends one completed reply at a time and does not stream. A reply continues that chain, and the model sees the whole path. A message that is not a reply has no prior context. Chains and report memory are stored in `vault-guardian.db` under `AGENT_DATA_DIR` and survive a restart. That directory must be under `/var`; Compose uses `/var/lib/vault-guardian`. Report memory belongs to `ALLOWED_CHAT_ID`; changing that chat does not reuse the previous vulnerability IDs. Set `OPENAI_API_KEY` and `OPENAI_MODEL` in `agent/.env`. Copy `agent/.env.example` to `agent/.env`. The process does not start if either value is missing. It never asks for a password.
 
 `/help`, `/start`, `/sync`, and `/status` are answered without a model call. `/important`, `/forget`, and other text go to the model. `/report` always generates and sends a report.
 
@@ -70,9 +70,15 @@ The MCP server uses Streamable HTTP at `http://localhost:8080/mcp` by default. F
 
 The MCP owns the important-item SQLite database on its own volume, separate from Bitwarden CLI data and the agent. It starts empty; existing important-item CSV data is not imported. Its `list_important` tool lists marked items with their notes. `list_important_vulnerabilities` returns current vulnerable important items in an `{ "items": [...] }` result with the same item shape, honoring requested filters. `add_important` marks one existing vault item by id; an optional supplied note replaces the current note, and omitting it clears the note. `forget_important` removes one id and its note. The agent uses these tools for `/important` and `/forget`.
 
+## Upgrading an existing database
+
+Older versions stored `vault-guardian.db` next to `IMPORTANT_PATH`. The example used `IMPORTANT_PATH=important.csv`, a relative path, so a local run kept the database in the working directory. The agent no longer reads that path.
+
+`AGENT_DATA_DIR` is the database directory. It must be under `/var` and defaults to `/var/lib/vault-guardian`. On upgrade, copy the existing `vault-guardian.db` into that same directory before starting. Do not point the variable at the old CSV directory. Compose already mounts `important-data` at `/var/lib/vault-guardian`; copy the file into that volume if it is not already there. `docker compose down -v` deletes the volume.
+
 ## Docker Compose deployment
 
-The Compose deployment builds both application images locally. The MCP service owns separate volumes for Bitwarden CLI data and its SQLite important-item database. It reads the three Bitwarden credentials from Docker secret files. The agent has its own volume at `/var/lib/vault-guardian` for its conversation database and report memory. Neither service publishes a port on the host.
+The Compose deployment builds both application images locally. The MCP service owns separate volumes for Bitwarden CLI data and its SQLite important-item database. It reads the three Bitwarden credentials from Docker secret files. The agent has its own volume at `/var/lib/vault-guardian` for its conversation database and report memory (`AGENT_DATA_DIR`). Neither service publishes a port on the host.
 
 1. Copy `.env.example` to `.env` and fill in `TELEGRAM_BOT_TOKEN`, `ALLOWED_CHAT_ID`, `OPENAI_API_KEY`, and `OPENAI_MODEL`. The cron values are optional and default to 08:00 daily and 08:00 Monday.
 2. Create `secrets/bw_client_id`, `secrets/bw_client_secret`, and `secrets/bw_master_password`. Put one Bitwarden credential in each file. Keep these files private; the `secrets/` directory is git-ignored.

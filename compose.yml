@@ -31,6 +31,7 @@ services:
       OPENAI_API_KEY: ${OPENAI_API_KEY:?Set OPENAI_API_KEY in the root .env file}
       OPENAI_MODEL: ${OPENAI_MODEL:?Set OPENAI_MODEL in the root .env file}
       MCP_BASE_URL: http://mcp:8080
+      AGENT_DATA_DIR: /var/lib/vault-guardian
       DAILY_CRON: ${DAILY_CRON:-0 8 * * *}
       WEEKLY_CRON: ${WEEKLY_CRON:-0 8 * * 1}
       OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
