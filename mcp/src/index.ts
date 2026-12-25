@@ -5,6 +5,7 @@ import { execRunner } from "./bw/runner.ts";
 import { VaultCache } from "./cache/cache.ts";
 import { ImportantStore } from "./important/important-store.ts";
 import { fileSource } from "./secrets/secrets.ts";
+import { createMasterPasswordScheduler } from "./master-password/scheduler.ts";
 import { createMcpHttpServer, mcpPath } from "./server/server.ts";
 import { setupTelemetry, startServe } from "./telemetry/telemetry.ts";
 
@@ -19,17 +20,31 @@ async function run() {
   const telemetry = setupTelemetry();
   const span = startServe();
   const cli = bitwardenCli(execRunner(), process.env.BW_DATA_DIR || "/var/lib/bw");
-  const cache = new VaultCache(cli, fileSource(process.env.BW_SECRETS_DIR || "/run/secrets"));
+  const secretsDir = process.env.BW_SECRETS_DIR || "/run/secrets";
+  const secrets = fileSource(secretsDir);
+  const cache = new VaultCache(cli, secrets);
   const stop = new AbortController();
-  const onSignal = () => stop.abort();
+  let masterPassword: ReturnType<typeof createMasterPasswordScheduler> | undefined;
+  const onSignal = () => {
+    masterPassword?.stop();
+    stop.abort();
+  };
   let important: ImportantStore | undefined;
 
   try {
     const mcpDir = process.env.BW_MCP_DIR || "/var/lib/bw-mcp";
-    important = new ImportantStore(path.join(mcpDir, "bw-mcp.db"));
-    const { http, close } = createMcpHttpServer(cache, important);
+    const databasePath = path.join(mcpDir, "bw-mcp.db");
+    important = new ImportantStore(databasePath);
+    masterPassword = createMasterPasswordScheduler({
+      secretsDir,
+      databasePath,
+      loadPassword: secrets.loadMasterPassword,
+    });
     process.once("SIGINT", onSignal);
     process.once("SIGTERM", onSignal);
+    masterPassword.start();
+    if (stop.signal.aborted) return;
+    const { http, close } = createMcpHttpServer(cache, important);
     await new Promise<void>((resolve, reject) => {
       http.once("error", reject);
       stop.signal.addEventListener("abort", () => { void close().then(resolve, reject); }, { once: true });
@@ -43,6 +58,8 @@ async function run() {
   } finally {
     process.removeListener("SIGINT", onSignal);
     process.removeListener("SIGTERM", onSignal);
+    masterPassword?.stop();
+    masterPassword?.close();
     span.end();
     await telemetry.shutdown().catch(() => console.warn("telemetry shutdown failed"));
     important?.close();
