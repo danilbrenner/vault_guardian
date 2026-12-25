@@ -34,6 +34,8 @@ test("the general system prompt describes the tools and never requests a passwor
   assert.match(prompt, /include the vault name and real Bitwarden username, not the id/);
   assert.match(prompt, /Use the username exactly as returned, including an empty username/);
   assert.match(prompt, /Follow the latest user message/);
+  assert.match(prompt, /When presenting matching logins, use a table by default/);
+  assert.match(prompt, /If the user explicitly asks for a list, provide a list instead/);
   assert.match(prompt, /no password field to request/);
   for (const name of TOOLS) assert.match(prompt, new RegExp(`\\b${name}\\b`));
   assert.match(prompt, /Daily check\. Review the current vulnerabilities in important items and write the report\./);
