@@ -2,10 +2,14 @@ import type { Context } from "@opentelemetry/api";
 import { z } from "zod";
 import type { VaultCache } from "../cache/cache.ts";
 import type { ImportantStore } from "../important/important-store.ts";
+import type { MasterPasswordStore } from "../master-password/store.ts";
 import { BwCommandError, BwOutputError } from "../bw/cli.ts";
-import { importantIdSchema, type Login } from "../model/model.ts";
+import { importantIdSchema, masterPasswordMetricsSchema, type Login } from "../model/model.ts";
 import { filterLogins, findDuplicateGroups } from "./filters.ts";
 import { recordToolFailure } from "../telemetry/telemetry.ts";
+
+type MasterPasswordRead = ReturnType<MasterPasswordStore["readCurrent"]>;
+export type MasterPasswordReader = () => MasterPasswordRead;
 
 const nullableText = z.union([z.null(), z.string()]);
 const integer = z.number().refine(Number.isInteger).meta({ type: "integer" });
@@ -52,12 +56,34 @@ export type ToolFailureFields = {
 };
 export type ToolFailureLogger = (fields: ToolFailureFields) => void;
 
-export function vaultTools(cache: VaultCache, important: ImportantStore) {
+export function vaultTools(
+  cache: VaultCache,
+  important: ImportantStore,
+  readMasterPassword?: MasterPasswordReader,
+) {
   return [
     tool("ping", "Check that the Vault Guardian MCP server is running.",
       noArgs,
       z.strictObject({ status: z.string().describe("ok when the server is running") }),
       () => ({ status: "ok" })),
+    tool("get_master_password_metrics", "Get metrics for the configured master password. Does not verify the password or trigger a check.",
+      noArgs,
+      masterPasswordMetricsSchema,
+      () => {
+        const current = readMasterPassword?.();
+        if (!current) throw new ToolError("master password metrics unavailable");
+        const { snapshot, last_checked_at, check_status } = current;
+        return {
+          age_days: Math.max(0, Math.floor((Date.now() - Date.parse(snapshot.observed_at)) / 86_400_000)),
+          length: snapshot.length,
+          entropy: snapshot.entropy,
+          strength: snapshot.strength,
+          previously_used: snapshot.previously_used,
+          observed_at: snapshot.observed_at,
+          last_checked_at,
+          check_status,
+        };
+      }),
     tool("list_items", "List cached vault items and password metrics. Refreshes once if the cache has never been synced.",
       listItemsArgs,
       z.strictObject({ items: z.union([z.null(), z.array(login)]) }),

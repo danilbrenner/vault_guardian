@@ -44,7 +44,9 @@ async function run() {
     process.once("SIGTERM", onSignal);
     masterPassword.start();
     if (stop.signal.aborted) return;
-    const { http, close } = createMcpHttpServer(cache, important);
+    const { http, close } = createMcpHttpServer(cache, important, {
+      readMasterPassword: masterPassword.readCurrent,
+    });
     await new Promise<void>((resolve, reject) => {
       http.once("error", reject);
       stop.signal.addEventListener("abort", () => { void close().then(resolve, reject); }, { once: true });
