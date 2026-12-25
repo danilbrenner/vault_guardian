@@ -70,9 +70,9 @@ The MCP server uses Streamable HTTP at `http://localhost:8080/mcp` by default. F
 
 The MCP owns the important-item SQLite database at `/var/lib/bw-mcp/bw-mcp.db` on its own volume, separate from Bitwarden CLI data at `/var/lib/bw` and from the agent. It starts empty; existing important-item CSV data is not imported. If an older volume still has `important.db`, rename that file to `bw-mcp.db` before starting. Its `list_important` tool lists marked items with their notes. `list_important_vulnerabilities` returns current vulnerable important items in an `{ "items": [...] }` result with the same item shape, honoring requested filters. `add_important` marks one existing vault item by id; an optional supplied note replaces the current note, and omitting it clears the note. `forget_important` removes one id and its note. The agent uses these tools for `/important` and `/forget`.
 
-### Master-password history (optional)
+### Master-password history
 
-Master-password history is opt-in and is separate from Bitwarden items' password history. The MCP observes the configured master-password secret, stores derived metrics and keyed HMAC snapshots in its existing `bw-mcp.db`, and never stores the password itself. History begins when enabled and belongs to this MCP database/deployment, not to a Bitwarden account. Reusing the same database after switching accounts shares that history.
+Master-password history is separate from Bitwarden items' password history. Compose deployments require the separate HMAC key described below. The MCP observes the configured master-password secret, stores derived metrics and keyed HMAC snapshots in its existing `bw-mcp.db`, and never stores the password itself. History belongs to this MCP database/deployment, not to a Bitwarden account. Reusing the same database after switching accounts shares that history. Local runs may omit the key, in which case the feature remains unconfigured.
 
 For a Compose deployment, generate a separate random Base64 key of at least 32 bytes and keep it private. Generate it once per deployment and preserve the exact file across restarts:
 
@@ -84,21 +84,21 @@ openssl rand -base64 32 | tr -d '\n' > secrets/master-password/bw_master_passwor
 chmod 600 secrets/master-password/bw_master_password_hmac_key
 ```
 
-Keep this key file separate from both `bw_master_password` and the MCP database. The MCP runs as `node` (typically UID 1000). The key file must be readable and its parent directories traversable by that container user; arrange host ownership, group mapping, or a narrowly scoped ACL as appropriate for your host. Keep the directory and file private—do not make them world-readable to work around a UID mismatch. Start with the opt-in override (include both files on every Compose command for this deployment):
+Keep this key file separate from both `bw_master_password` and the MCP database. The MCP runs as `node` (typically UID 1000). The key file must be readable and its parent directories traversable by that container user; arrange host ownership, group mapping, or a narrowly scoped ACL as appropriate for your host. Keep the directory and file private—do not make them world-readable to work around a UID mismatch. Compose now requires the key file:
 
 ```sh
-docker compose -f compose.yml -f compose.master-password.yml up -d --build
-docker compose -f compose.yml -f compose.master-password.yml logs -f mcp
+docker compose up -d --build
+docker compose logs -f mcp
 ```
 
-Without the override, the base deployment does not mount or require the history key and continues to run with the feature unconfigured. With it, the MCP performs an initial check before accepting requests, then checks daily on a schedule anchored to startup. A failed check is retried hourly up to four times; `/sync` does not trigger a check. If a check fails after a snapshot exists, the metrics tool can return that snapshot marked `error` with its last successful check time. Without a snapshot—or when the feature is unconfigured—the tool is unavailable. A failure on startup does not prevent the MCP from starting. Adding the key to a running, previously unconfigured MCP requires recreating that service.
+The MCP performs an initial check before accepting requests, then checks daily on a schedule anchored to startup. A failed check is retried hourly up to four times; `/sync` does not trigger a check. If a check fails after a snapshot exists, the metrics tool can return that snapshot marked `error` with its last successful check time. Without a snapshot—or when the feature is unconfigured in a local run—the tool is unavailable. A failed check does not prevent the MCP from starting.
 
 The agent uses `get_master_password_metrics` only when explicitly asked; it does not include these metrics in routine reports. `age_days` is time since the password was first observed in the current snapshot, not proof of how long the password has been in use. It resets on each newly observed value. Length, entropy, and strength are the existing heuristics, not proof of unpredictability. Daily polling can miss a password change that is reverted between checks, and `previously_used` means previously observed in this deployment's history only.
 
 The currently supplied key is authoritative. Replacing it causes a new observation at the next successful check; comparisons to snapshots made with the prior key, including `previously_used`, may be inaccurate. For local runs, put the file in `BW_SECRETS_DIR` (default `/run/secrets`); restart MCP after adding a previously missing key, or to check a replacement immediately. Compose file-backed secrets can remain attached to the old inode after an atomic file replacement, so recreate MCP after replacing the source file:
 
 ```sh
-docker compose -f compose.yml -f compose.master-password.yml up -d --force-recreate mcp
+docker compose up -d --force-recreate mcp
 ```
 
 Keep a secure backup of the key if preserving meaningful comparisons matters. There is no key recovery mechanism: losing the key and replacing it has the same comparison limitation, while the stored snapshots remain in the database. Never commit or share the key file.
