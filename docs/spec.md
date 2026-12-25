@@ -4,7 +4,7 @@
 
 Vault Guardian is a personal agent that regularly analyzes a Bitwarden vault and provides practical password-hygiene recommendations.
 
-**Core principle:** The system never sees or returns actual passwords. It works exclusively with metadata and derived metrics.
+**Core principle:** The Telegram agent never sees or returns actual passwords. The MCP reads Bitwarden secrets only for vault operations and optional master-password metrics; its tools return metadata and derived metrics, never passwords.
 
 ### v1 Scope
 
@@ -171,7 +171,15 @@ Removes one important row and its note. It does not need the id to be in the cur
 
 **Returns:** `{ "id": "string" }`
 
-Important items are stored by the MCP in `bw-mcp.db` under `BW_MCP_DIR` on its own volume, separate from Bitwarden CLI data and the agent. When unset, that directory is `/var/lib/bw-mcp`. The database contains only `id` and `note`, starts empty, and has no CSV import. `list_important` joins these rows to the existing in-memory item cache; it is not a second cache.
+Important items are stored by the MCP in `bw-mcp.db` under `BW_MCP_DIR` on its own volume, separate from Bitwarden CLI data and the agent. When unset, that directory is `/var/lib/bw-mcp`. The important-items table contains only `id` and `note`, starts empty, and has no CSV import. Optional master-password snapshots and check status are stored separately in the same database. `list_important` joins the important-item rows to the existing in-memory item cache; it is not a second cache.
+
+#### `get_master_password_metrics` (optional)
+
+This no-argument, read-only tool returns only the latest configured master-password metrics and check status. It does not read the secret or trigger a check. Its result contains `age_days`, `length`, `entropy`, `strength`, `previously_used`, `observed_at`, `last_checked_at`, and `check_status`; it never includes the password, HMAC, key, or full history. `age_days` is elapsed whole days since the current snapshot was observed. `previously_used` means the same keyed HMAC occurred in an earlier snapshot in this deployment's history.
+
+The feature is unconfigured when its separate HMAC key is absent. With a key configured, the MCP checks initially before accepting requests and then daily at a time anchored to that startup check; failures retry hourly up to four times. The MCP can still start if the initial check fails. A failed check with an existing snapshot returns that snapshot with `check_status: "error"` and its last successful check time; with no snapshot the tool is unavailable. `/sync` does not run this check. History is stored in `bw-mcp.db`, starts when enabled, and is scoped to that database/deployment rather than an account. Switching accounts while reusing the database shares the history. Changes made and reverted between checks can be missed.
+
+The key is a separate Docker secret containing Base64 for a randomly generated key of at least 32 bytes. Replacing it makes the next successful check a new observation. Comparisons against snapshots made with another key—including `previously_used`—may be inaccurate. There is no key recovery mechanism; secure backup is necessary if preserving comparable history matters. Metrics reuse the existing length, entropy, and strength algorithms; these are heuristics, not proof of password unpredictability. The agent calls this tool only on explicit user request, never for routine reports.
 
 #### `list_important_vulnerabilities`
 
@@ -330,6 +338,7 @@ A sliding window, summarization, and dropping old reply chains by age are later 
 
 - Two containers, internal Docker network only
 - Bitwarden API key + master password supplied to the MCP container via Docker secrets
+- Optional master-password history uses the opt-in `compose.master-password.yml` override and a separate Base64 HMAC-key Docker secret at `secrets/master-password/bw_master_password_hmac_key`; the base Compose startup does not require it. The file and parent directories must be accessible to the MCP's `node` user without broadening host access. A missing key requires MCP restart after it is added. After atomically replacing the source file, recreate MCP with both Compose files because the file-backed secret can remain attached to the old inode.
 - Agent container has no Bitwarden secrets and no filesystem access to the MCP container. Its Telegram token, `OPENAI_API_KEY`, and `OPENAI_MODEL` are runtime environment only. Optional Langfuse prompt configuration uses `LANGFUSE_BASE_URL`, `LANGFUSE_PUBLIC_KEY`, and `LANGFUSE_SECRET_KEY`; it is separate from `OTEL_EXPORTER_OTLP_ENDPOINT`.
 - `OTEL_EXPORTER_OTLP_ENDPOINT` is optional. When set, both containers export traces to it. Do not publish that port.
 - Docker Compose builds and runs both containers, each from its own application Dockerfile. No application ports are published to the host.
