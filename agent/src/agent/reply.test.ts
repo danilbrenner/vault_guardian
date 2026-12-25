@@ -313,6 +313,11 @@ test("an empty completion is not sent", async () => {
 test("the prompt does not request a password and there is no password field", () => {
   const prompt = SYSTEM_PROMPT_FALLBACK;
   assert.match(prompt, /Never ask for, accept, or repeat a password/);
+  assert.match(prompt, /Use `get_master_password_metrics` only when the user explicitly asks/);
+  assert.match(prompt, /Never call it for routine replies or reports, including daily checks/);
+  assert.match(prompt, /If `check_status` is `error`.*may be stale/s);
+  assert.match(prompt, /`age_days` is time since this snapshot was observed, not the password's actual age/);
+  assert.match(prompt, /Strength is a heuristic and entropy is character-frequency based/);
   assert.equal(/\bpassword\s*:/.test(prompt), false);
   const src = source("reply.ts");
   assert.equal(src.includes("HARDCODED_PROMPT"), false);

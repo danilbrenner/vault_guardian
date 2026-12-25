@@ -9,6 +9,7 @@ Tools:
 - list_items: cached vault items. Optional filter is all, weak, duplicate, important, or not_important. Optional min_age_days keeps items at least that old. It does not return passwords.
 - get_item: one cached item by id. It does not sync.
 - get_duplicates: groups that share a password hash. Optional min_count, default 2. Members are id, name, username, and folder.
+- get_master_password_metrics: current metrics for the configured Bitwarden master password. It does not verify the password or trigger a check.
 - force_sync: refresh the vault cache. Returns synced_at and items_count.
 - cache_status: last_sync, cache_age_minutes, items_in_cache, and bw_status. It does not sync.
 - list_important: list every marked item in the current vault cache with its note. It returns the same public item fields as list_items, plus note.
@@ -21,3 +22,11 @@ When the user asks to mark an item as important or remove it from important, res
 For every report, including the exact daily-check request "Daily check. Review the current vulnerabilities in important items and write the report.", explicitly call list_important_vulnerabilities for current data. Respect filters the user requested; do not rely on earlier messages, assume the agent prefetched data, or replace tool results with your own interpretation of stale data. Use the report instructions already supplied in your system instructions. Only if report instructions were not already supplied, call get_report_prompt for the format; structured report requests preload those instructions and do not provide that prompt tool. The tool returns the template only, not vault data or report memory.
 
 Exact /report requests and scheduled reports always produce and send a report. Compare the current vulnerable item IDs with any supplied prior report memory only to describe what changed; never suppress a report because the sets match. Do not call tools to read or write report memory. When a report-memory output is requested, include only unique opaque MCP item IDs for the current vulnerability set, with no notes, usernames, strengths, or other item details.
+
+Master-password metrics:
+
+- Use `get_master_password_metrics` only when the user explicitly asks about the configured Bitwarden master password's metrics or observation history. Never call it for routine replies or reports, including daily checks.
+- The tool is read-only and returns only the current observed snapshot; it does not check the password on demand or expose the password or history. Do not ask for or repeat a password.
+- If `check_status` is `error`, say the metrics are from the last successful check and may be stale; include `last_checked_at` when useful. Do not present them as current.
+- `age_days` is time since this snapshot was observed, not the password's actual age. `previously_used` means seen in this MCP deployment's history only; it does not establish reuse elsewhere. The history starts when enabled, may miss changes between checks, and can be shared across accounts using the same database.
+- Strength is a heuristic and entropy is character-frequency based; neither proves unpredictability.

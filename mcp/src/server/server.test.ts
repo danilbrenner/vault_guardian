@@ -7,11 +7,12 @@ import type { BwRunner } from "../bw/runner.ts";
 import { VaultCache } from "../cache/cache.ts";
 import { ImportantStore } from "../important/important-store.ts";
 import { createMcpHttpServer } from "./server.ts";
+import type { MasterPasswordReader } from "./tools.ts";
 
 const now = "2026-01-01T00:00:00Z";
 const encoder = new TextEncoder();
 
-async function fixture(t: TestContext) {
+async function fixture(t: TestContext, readMasterPassword?: MasterPasswordReader) {
   const calls: string[] = [];
   const logs: unknown[] = [];
   const toolLogs: unknown[] = [];
@@ -67,8 +68,11 @@ async function fixture(t: TestContext) {
   const server = createMcpHttpServer(
     cache,
     important,
-    (fields) => logs.push(fields),
-    (fields) => toolLogs.push(fields),
+    {
+      logSessionFailure: (fields) => logs.push(fields),
+      logToolFailure: (fields) => toolLogs.push(fields),
+      readMasterPassword,
+    },
   );
   t.after(async () => {
     try {
@@ -148,13 +152,22 @@ test("Streamable HTTP tools preserve schemas and expose only public vault fields
 
   const { body: { result: { tools } } } = await rpc("tools/list", {}, session);
   assert.deepEqual(tools.map(({ name }: { name: string }) => name).sort(),
-    ["add_important", "cache_status", "force_sync", "forget_important", "get_duplicates", "get_item", "list_important", "list_important_vulnerabilities", "list_items", "ping"]);
+    ["add_important", "cache_status", "force_sync", "forget_important", "get_duplicates", "get_item", "get_master_password_metrics", "list_important", "list_important_vulnerabilities", "list_items", "ping"]);
   assert.equal(tools.some(({ name }: { name: string }) => name === "critical_findings"), false);
   const schemas = Object.fromEntries(tools.map(({ name, outputSchema }: { name: string; outputSchema: unknown }) => [name, outputSchema]));
   assert.equal(schemas.get_duplicates.type, "array");
   assert.deepEqual(schemas.get_duplicates.items.properties.logins.items.required, ["id", "name", "username", "folder"]);
   assert.deepEqual(schemas.get_item.properties.folder.anyOf, [{ type: "null" }, { type: "string" }]);
   assert.deepEqual(schemas.cache_status.properties.last_sync.anyOf, [{ type: "null" }, { type: "string" }]);
+  assert.deepEqual(Object.keys(schemas.get_master_password_metrics.properties), [
+    "age_days", "length", "entropy", "strength", "previously_used", "observed_at", "last_checked_at", "check_status",
+  ]);
+  assert.deepEqual(schemas.get_master_password_metrics.required, [
+    "age_days", "length", "entropy", "strength", "previously_used", "observed_at", "last_checked_at", "check_status",
+  ]);
+  assert.deepEqual(tools.find(({ name }: { name: string }) => name === "get_master_password_metrics").inputSchema, {
+    additionalProperties: false, properties: {}, type: "object",
+  });
   assert.deepEqual(tools.find(({ name }: { name: string }) => name === "list_important_vulnerabilities").inputSchema, {
     additionalProperties: false, properties: {}, type: "object",
   });
@@ -196,6 +209,114 @@ test("Streamable HTTP tools preserve schemas and expose only public vault fields
   assert.equal(calls.filter((command) => command === "sync").length, 4);
   assert.equal(calls.at(-1), "lock");
   assert.deepEqual((await call("list_items")).structuredContent.items, listed);
+});
+
+test("master password metrics are read-only, age at request time, and expose only the public projection", async (t) => {
+  const readAt = Date.now();
+  const observedAt = new Date(readAt - (12 * 86_400_000 + 10_000)).toISOString().replace(/\.\d{3}Z$/, "Z");
+  const lastCheckedAt = new Date(readAt - 1_000).toISOString().replace(/\.\d{3}Z$/, "Z");
+  let reads = 0;
+  let checkStatus: "ok" | "error" = "ok";
+  const fakeRead = () => {
+    reads += 1;
+    return {
+      snapshot: {
+        observed_at: observedAt,
+        length: 24,
+        entropy: 98.2,
+        strength: "VeryStrong" as const,
+        previously_used: true,
+        hmac: "private-master-password-hmac",
+        password: "private-master-password",
+      },
+      last_checked_at: lastCheckedAt,
+      check_status: checkStatus,
+      key: "private-hmac-key",
+    };
+  };
+  const { connectTools, calls } = await fixture(t, fakeRead);
+  const call = await connectTools();
+  const metrics = await call("get_master_password_metrics");
+
+  assert.equal(reads, 1);
+  assert.deepEqual(metrics.structuredContent, {
+    age_days: 12,
+    length: 24,
+    entropy: 98.2,
+    strength: "VeryStrong",
+    previously_used: true,
+    observed_at: observedAt,
+    last_checked_at: lastCheckedAt,
+    check_status: "ok",
+  });
+  assert.deepEqual(Object.keys(metrics.structuredContent), [
+    "age_days", "length", "entropy", "strength", "previously_used", "observed_at", "last_checked_at", "check_status",
+  ]);
+  assert.doesNotMatch(JSON.stringify(metrics), /private-master-password|private-hmac-key/);
+  checkStatus = "error";
+  const staleMetrics = await call("get_master_password_metrics");
+  assert.equal(staleMetrics.structuredContent.age_days, 12);
+  assert.equal(staleMetrics.structuredContent.check_status, "error");
+  assert.equal(reads, 2);
+  assert.deepEqual(calls, []);
+
+  const rollbackRead = () => ({
+    snapshot: {
+      observed_at: new Date(Date.now() + 86_400_000).toISOString().replace(/\.\d{3}Z$/, "Z"),
+      length: 10,
+      entropy: 20,
+      strength: "Moderate" as const,
+      previously_used: false,
+    },
+    last_checked_at: new Date().toISOString().replace(/\.\d{3}Z$/, "Z"),
+    check_status: "ok" as const,
+  });
+  const rollbackFixture = await fixture(t, rollbackRead);
+  const rollbackMetrics = await (await rollbackFixture.connectTools())("get_master_password_metrics");
+  assert.equal(rollbackMetrics.structuredContent.age_days, 0);
+  assert.deepEqual(rollbackFixture.calls, []);
+});
+
+test("master password metrics are unavailable when unconfigured or no snapshot is recorded", async (t) => {
+  const unconfigured = await fixture(t);
+  const unconfiguredCall = await unconfigured.connectTools();
+  const unavailable = await unconfiguredCall("get_master_password_metrics");
+  assert.equal(unavailable.isError, true);
+  assert.deepEqual(unavailable.content, [{ type: "text", text: "master password metrics unavailable" }]);
+  assert.deepEqual(unconfigured.calls, []);
+
+  let reads = 0;
+  const empty = await fixture(t, () => {
+    reads += 1;
+    return undefined;
+  });
+  const emptyCall = await empty.connectTools();
+  assert.equal((await emptyCall("get_master_password_metrics")).isError, true);
+  assert.equal(reads, 1);
+  assert.deepEqual(empty.calls, []);
+});
+
+test("master password metrics reject arguments and report database errors generically", async (t) => {
+  let reads = 0;
+  const { connectTools, calls, toolLogs } = await fixture(t, () => {
+    reads += 1;
+    throw new Error("database failure containing private-master-password");
+  });
+  const call = await connectTools();
+
+  const extra = await call("get_master_password_metrics", { include_history: true });
+  assert.equal(extra.isError, true);
+  assert.deepEqual(extra.content, [{ type: "text", text: "invalid tool arguments" }]);
+  assert.equal(reads, 0);
+
+  const failure = await call("get_master_password_metrics");
+  assert.equal(failure.isError, true);
+  assert.deepEqual(failure.content, [{ type: "text", text: "get_master_password_metrics failed" }]);
+  assert.equal(reads, 1);
+  assert.equal(toolLogs.length, 1);
+  assert.equal((toolLogs[0] as { tool: string }).tool, "get_master_password_metrics");
+  assert.doesNotMatch(JSON.stringify({ failure, toolLogs }), /private-master-password/);
+  assert.deepEqual(calls, []);
 });
 
 test("important tools join notes to public logins and use vault-wide duplicate counts", async (t) => {

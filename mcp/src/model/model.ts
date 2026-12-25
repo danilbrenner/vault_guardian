@@ -23,6 +23,35 @@ const loginSchema = z.strictObject({
 export type Login = z.infer<typeof loginSchema>;
 export type Strength = z.infer<typeof loginSchema.shape.strength>;
 
+const masterPasswordMeasurementSchema = z.strictObject({
+  length: z.number().int().nonnegative(),
+  entropy: z.number().nonnegative(),
+  strength: z.enum(STRENGTHS),
+});
+
+export type MasterPasswordMeasurement = Pick<MasterPasswordSnapshot, "length" | "entropy" | "strength">;
+
+// Internal persisted data. The HMAC is never part of the public metrics shape.
+export const masterPasswordSnapshotSchema = z.strictObject({
+  hmac: z.string().regex(/^[a-f0-9]{64}$/),
+  observed_at: z.string().datetime({ offset: false }),
+  ...masterPasswordMeasurementSchema.shape,
+  previously_used: z.boolean(),
+});
+
+export type MasterPasswordSnapshot = z.infer<typeof masterPasswordSnapshotSchema>;
+
+export const masterPasswordMetricsSchema = z.strictObject({
+  age_days: z.number().int().nonnegative(),
+  ...masterPasswordMeasurementSchema.shape,
+  previously_used: z.boolean(),
+  observed_at: z.string().datetime({ offset: false }),
+  last_checked_at: z.string().datetime({ offset: false }),
+  check_status: z.enum(["ok", "error"]),
+});
+
+export type MasterPasswordMetrics = z.infer<typeof masterPasswordMetricsSchema>;
+
 const emptyText = z.string().nullable().optional().transform((value) => value ?? "");
 
 const statusSchema = z.object({

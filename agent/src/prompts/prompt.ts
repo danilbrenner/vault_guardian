@@ -162,7 +162,11 @@ async function fetchPrompt(
 
     const body: unknown = await response.json();
     if (!isPromptResponse(body, name)) return { text: fallback, version: null };
-    return { text: body.prompt, version: body.version, promptName: body.name };
+    return {
+      text: body.prompt,
+      version: body.version,
+      promptName: body.name,
+    };
   } catch {
     // A prompt service outage must not prevent the local agent from answering.
     return { text: fallback, version: null };

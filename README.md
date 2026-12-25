@@ -2,7 +2,7 @@
 
 Vault Guardian is a personal assistant that keeps an eye on your Bitwarden vault and tells you which passwords need attention.
 
-It never sees or shows your actual passwords. It only looks at things like age and strength, then sends practical recommendations.
+The Telegram agent never sees or shows your actual vault passwords. It works with metadata and derived metrics from the MCP, then sends practical recommendations.
 
 You talk to it in Telegram. Mark the accounts that matter most, and it will check them daily and weekly, reporting current critical problems and highlighting changes.
 
@@ -60,7 +60,7 @@ For managed prompts, set `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY`, and `LANG
 | `vault-guardian-system` | [`agent/src/prompts/system-prompt.md`](agent/src/prompts/system-prompt.md) |
 | `vault-guardian-report` | [`agent/src/prompts/report-prompt.md`](agent/src/prompts/report-prompt.md) |
 
-The agent caches each fetched version for 60 seconds. It uses the bundled text when configuration is missing or a fetch fails, including after a five-second timeout. A generation using the managed system prompt links to its version. Structured reports load the report prompt into system instructions with trusted report-memory JSON; they do not expose `get_report_prompt`. For free-form report requests, the model can call `get_report_prompt` to load the format template, which does not include report memory or vault data. Prompt fetching is independent of the OTLP collector.
+The agent caches each fetched version for 60 seconds. It uses the bundled text when configuration is missing or a fetch fails, including after a five-second timeout. The bundled system prompt includes master-password metrics guidance; this prompt guidance is not strict enforcement. Langfuse system prompts are used unchanged, so if you use Langfuse-managed prompts, publish the updated system prompt as `production` to include this guidance. A generation using the managed system prompt links to its version. Structured reports load the report prompt into system instructions with trusted report-memory JSON; they do not expose `get_report_prompt`. For free-form report requests, the model can call `get_report_prompt` to load the format template, which does not include report memory or vault data. Prompt fetching is independent of the OTLP collector.
 
 When upgrading, publish the updated system and report prompts as `production` if you use Langfuse-managed prompts.
 
@@ -69,6 +69,39 @@ When upgrading, publish the updated system and report prompts as `production` if
 The MCP server uses Streamable HTTP at `http://localhost:8080/mcp` by default. For local development, use Node.js 22.18 or newer and run `npm ci` in `mcp/`. Copy `mcp/.env.example` to `mcp/.env`, then run `just run-mcp` from the repo root. It sources `mcp/.env` before starting the server. The example sets `BW_MCP_DIR` to `./data`, and the database file is `bw-mcp.db` in that directory. Set `MCP_ADDR` to change the listen address. `BW_DATA_DIR`, `BW_SECRETS_DIR`, and `BW_MCP_DIR` override the defaults `/var/lib/bw`, `/run/secrets`, and `/var/lib/bw-mcp`. The MCP needs write access to the Bitwarden data directory and the SQLite database directory. To inspect a running server, use `just inspect-mcp`. The endpoint has no authentication, so keep it on a trusted network and do not expose it publicly.
 
 The MCP owns the important-item SQLite database at `/var/lib/bw-mcp/bw-mcp.db` on its own volume, separate from Bitwarden CLI data at `/var/lib/bw` and from the agent. It starts empty; existing important-item CSV data is not imported. If an older volume still has `important.db`, rename that file to `bw-mcp.db` before starting. Its `list_important` tool lists marked items with their notes. `list_important_vulnerabilities` returns current vulnerable important items in an `{ "items": [...] }` result with the same item shape, honoring requested filters. `add_important` marks one existing vault item by id; an optional supplied note replaces the current note, and omitting it clears the note. `forget_important` removes one id and its note. The agent uses these tools for `/important` and `/forget`.
+
+### Master-password history (optional)
+
+Master-password history is opt-in and is separate from Bitwarden items' password history. The MCP observes the configured master-password secret, stores derived metrics and keyed HMAC snapshots in its existing `bw-mcp.db`, and never stores the password itself. History begins when enabled and belongs to this MCP database/deployment, not to a Bitwarden account. Reusing the same database after switching accounts shares that history.
+
+For a Compose deployment, generate a separate random Base64 key of at least 32 bytes and keep it private. Generate it once per deployment and preserve the exact file across restarts:
+
+```sh
+umask 077
+mkdir -p secrets/master-password
+chmod 700 secrets/master-password
+openssl rand -base64 32 | tr -d '\n' > secrets/master-password/bw_master_password_hmac_key
+chmod 600 secrets/master-password/bw_master_password_hmac_key
+```
+
+Keep this key file separate from both `bw_master_password` and the MCP database. The MCP runs as `node` (typically UID 1000). The key file must be readable and its parent directories traversable by that container user; arrange host ownership, group mapping, or a narrowly scoped ACL as appropriate for your host. Keep the directory and file private—do not make them world-readable to work around a UID mismatch. Start with the opt-in override (include both files on every Compose command for this deployment):
+
+```sh
+docker compose -f compose.yml -f compose.master-password.yml up -d --build
+docker compose -f compose.yml -f compose.master-password.yml logs -f mcp
+```
+
+Without the override, the base deployment does not mount or require the history key and continues to run with the feature unconfigured. With it, the MCP performs an initial check before accepting requests, then checks daily on a schedule anchored to startup. A failed check is retried hourly up to four times; `/sync` does not trigger a check. If a check fails after a snapshot exists, the metrics tool can return that snapshot marked `error` with its last successful check time. Without a snapshot—or when the feature is unconfigured—the tool is unavailable. A failure on startup does not prevent the MCP from starting. Adding the key to a running, previously unconfigured MCP requires recreating that service.
+
+The agent uses `get_master_password_metrics` only when explicitly asked; it does not include these metrics in routine reports. `age_days` is time since the password was first observed in the current snapshot, not proof of how long the password has been in use. It resets on each newly observed value. Length, entropy, and strength are the existing heuristics, not proof of unpredictability. Daily polling can miss a password change that is reverted between checks, and `previously_used` means previously observed in this deployment's history only.
+
+The currently supplied key is authoritative. Replacing it causes a new observation at the next successful check; comparisons to snapshots made with the prior key, including `previously_used`, may be inaccurate. For local runs, put the file in `BW_SECRETS_DIR` (default `/run/secrets`); restart MCP after adding a previously missing key, or to check a replacement immediately. Compose file-backed secrets can remain attached to the old inode after an atomic file replacement, so recreate MCP after replacing the source file:
+
+```sh
+docker compose -f compose.yml -f compose.master-password.yml up -d --force-recreate mcp
+```
+
+Keep a secure backup of the key if preserving meaningful comparisons matters. There is no key recovery mechanism: losing the key and replacing it has the same comparison limitation, while the stored snapshots remain in the database. Never commit or share the key file.
 
 ## Upgrading an existing database
 

@@ -11,6 +11,7 @@ const TOOLS = [
   "list_items",
   "get_item",
   "get_duplicates",
+  "get_master_password_metrics",
   "force_sync",
   "cache_status",
   "list_important",
@@ -27,11 +28,7 @@ const REPORT_PROMPT_FALLBACK = readFileSync(path.join(promptDirectory, "report-p
 
 test("the general system prompt describes the tools and never requests a password", () => {
   const prompt = SYSTEM_PROMPT_FALLBACK;
-  const file = readFileSync(
-    path.join(promptDirectory, "system-prompt.md"),
-    "utf8",
-  ).trim();
-  assert.equal(prompt, file);
+  assert.equal(prompt, readFileSync(path.join(promptDirectory, "system-prompt.md"), "utf8").trim());
   assert.match(prompt, /Never ask for, accept, or repeat a password/);
   assert.match(prompt, /If the needed context is not in the chain, say you do not know what the user refers to and do not guess/);
   assert.match(prompt, /include the vault name and real Bitwarden username, not the id/);
@@ -59,6 +56,11 @@ test("the general system prompt describes the tools and never requests a passwor
     assert.equal(prompt.includes(obsolete), false, `prompt mentions obsolete ${obsolete}`);
   }
   assert.equal(prompt.includes("pwned_count"), false);
+  assert.match(prompt, /Use `get_master_password_metrics` only when the user explicitly asks/);
+  assert.match(prompt, /Never call it for routine replies or reports, including daily checks/);
+  assert.match(prompt, /If `check_status` is `error`.*may be stale/s);
+  assert.match(prompt, /`age_days` is time since this snapshot was observed, not the password's actual age/);
+  assert.match(prompt, /Strength is a heuristic and entropy is character-frequency based/);
 });
 
 test("the local report prompt keeps the report format separate", async () => {
@@ -176,6 +178,29 @@ test("missing Langfuse credentials return the local fallback without fetching", 
   assert.equal(fallback.text, SYSTEM_PROMPT_FALLBACK);
   assert.equal(fallback.version, null);
   assert.equal(requests, 0);
+});
+
+test("Langfuse system prompts are returned unchanged", async () => {
+  const client = createPromptClient(
+    {
+      baseUrl: "https://langfuse.example",
+      publicKey: "public-test",
+      secretKey: "secret-test",
+    },
+    {
+      fetch: async () => new Response(JSON.stringify({
+        name: SYSTEM_PROMPT_NAME,
+        type: "text",
+        prompt: "older production instructions without master-password guidance",
+        version: 1,
+      }), { status: 200 }),
+    },
+  );
+
+  const loaded = await client.loadSystemPrompt();
+  assert.equal(loaded.text, "older production instructions without master-password guidance");
+  assert.equal(loaded.text.includes("get_master_password_metrics"), false);
+  assert.equal(loaded.version, 1);
 });
 
 test("invalid Langfuse base URLs fall back without sending credentials", async (t) => {

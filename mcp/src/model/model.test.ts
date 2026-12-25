@@ -1,7 +1,13 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { importantItem, parseStatus, publicLogin } from "./model.ts";
+import {
+  importantItem,
+  masterPasswordMetricsSchema,
+  masterPasswordSnapshotSchema,
+  parseStatus,
+  publicLogin,
+} from "./model.ts";
 
 const login = {
   id: "item-1",
@@ -44,6 +50,59 @@ test("a public login keeps the field set and wire order", () => {
   assert.deepEqual(publicLogin(shuffled), { ...login, folder: "Work" });
   assert.deepEqual(Object.keys(publicLogin(shuffled)), loginFields);
   assert.equal(JSON.parse(JSON.stringify(publicLogin(login))).folder, null);
+});
+
+const masterPasswordSnapshot = {
+  hmac: "a".repeat(64),
+  observed_at: "2026-12-13T10:00:00Z",
+  length: 24,
+  entropy: 98.2,
+  strength: "VeryStrong",
+  previously_used: false,
+};
+
+const masterPasswordMetrics = {
+  age_days: 12,
+  length: 24,
+  entropy: 98.2,
+  strength: "VeryStrong",
+  previously_used: false,
+  observed_at: "2026-12-13T10:00:00Z",
+  last_checked_at: "2026-12-25T10:00:00Z",
+  check_status: "ok",
+};
+
+test("master-password snapshot validates internal fields", () => {
+  assert.deepEqual(masterPasswordSnapshotSchema.parse(masterPasswordSnapshot), masterPasswordSnapshot);
+  assert.throws(() => masterPasswordSnapshotSchema.parse({ ...masterPasswordSnapshot, hmac: "A".repeat(64) }));
+  assert.throws(() => masterPasswordSnapshotSchema.parse({ ...masterPasswordSnapshot, hmac: "a".repeat(63) }));
+  assert.throws(() => masterPasswordSnapshotSchema.parse({
+    ...masterPasswordSnapshot,
+    observed_at: "2026-12-13T10:00:00+00:00",
+  }));
+  assert.throws(() => masterPasswordSnapshotSchema.parse({ ...masterPasswordSnapshot, extra: "value" }));
+});
+
+test("master-password metrics validate the exact public shape", () => {
+  const parsed = masterPasswordMetricsSchema.parse(masterPasswordMetrics);
+  assert.deepEqual(parsed, masterPasswordMetrics);
+  assert.deepEqual(Object.keys(parsed), [
+    "age_days",
+    "length",
+    "entropy",
+    "strength",
+    "previously_used",
+    "observed_at",
+    "last_checked_at",
+    "check_status",
+  ]);
+  assert.throws(() => masterPasswordMetricsSchema.parse({ ...masterPasswordMetrics, hmac: "a".repeat(64) }));
+  for (const field of ["password", "key", "history", "extra"]) {
+    assert.throws(() => masterPasswordMetricsSchema.parse({ ...masterPasswordMetrics, [field]: "secret" }), field);
+  }
+  assert.throws(() => masterPasswordMetricsSchema.parse({ ...masterPasswordMetrics, check_status: "pending" }));
+  assert.throws(() => masterPasswordMetricsSchema.parse({ ...masterPasswordMetrics, age_days: 1.5 }));
+  assert.throws(() => masterPasswordMetricsSchema.parse({ ...masterPasswordMetrics, observed_at: "not-a-date" }));
 });
 
 test("a public login rejects secret and unknown fields", () => {
