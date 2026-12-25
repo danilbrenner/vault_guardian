@@ -18,10 +18,15 @@ import { reportTools } from "../prompts/report-tool.ts";
 import { generateReply, type ReplyRequest } from "./reply.ts";
 import { createAgentOpenTelemetry } from "../telemetry.ts";
 
-const SYSTEM_PROMPT_FALLBACK = readFileSync(
+const SYSTEM_PROMPT_BASE = readFileSync(
   path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "prompts", "system-prompt.md"),
   "utf8",
 ).trim();
+const MASTER_PASSWORD_INSTRUCTIONS = readFileSync(
+  path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "prompts", "master-password-instructions.md"),
+  "utf8",
+).trim();
+const SYSTEM_PROMPT_FALLBACK = `${SYSTEM_PROMPT_BASE}\n\n${MASTER_PASSWORD_INSTRUCTIONS}`;
 const REPORT_PROMPT_NAME = "vault-guardian-report";
 
 async function completeReply(

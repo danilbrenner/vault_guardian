@@ -49,6 +49,7 @@ export function createPromptClient(
 }
 
 const SYSTEM_PROMPT_FALLBACK = readPromptFile("system-prompt.md");
+const MASTER_PASSWORD_INSTRUCTIONS = readPromptFile("master-password-instructions.md");
 const REPORT_PROMPT_FALLBACK = readPromptFile("report-prompt.md");
 
 class PromptClient implements PromptLoader {
@@ -65,7 +66,7 @@ class PromptClient implements PromptLoader {
   }
 
   loadSystemPrompt(): Promise<LoadedPrompt> {
-    return this.load(SYSTEM_PROMPT_NAME, SYSTEM_PROMPT_FALLBACK);
+    return this.load(SYSTEM_PROMPT_NAME, withMasterPasswordInstructions(SYSTEM_PROMPT_FALLBACK));
   }
 
   loadReportPrompt(): Promise<LoadedPrompt> {
@@ -162,11 +163,21 @@ async function fetchPrompt(
 
     const body: unknown = await response.json();
     if (!isPromptResponse(body, name)) return { text: fallback, version: null };
-    return { text: body.prompt, version: body.version, promptName: body.name };
+    return {
+      text: name === SYSTEM_PROMPT_NAME
+        ? withMasterPasswordInstructions(body.prompt)
+        : body.prompt,
+      version: body.version,
+      promptName: body.name,
+    };
   } catch {
     // A prompt service outage must not prevent the local agent from answering.
     return { text: fallback, version: null };
   }
+}
+
+function withMasterPasswordInstructions(prompt: string): string {
+  return `${prompt}\n\n${MASTER_PASSWORD_INSTRUCTIONS}`;
 }
 
 function isPromptResponse(value: unknown, requestedName: string): value is PromptResponse {

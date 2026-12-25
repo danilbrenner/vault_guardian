@@ -22,7 +22,11 @@ const TOOLS = [
 const promptDirectory = path.dirname(fileURLToPath(import.meta.url));
 const SYSTEM_PROMPT_NAME = "vault-guardian-system";
 const REPORT_PROMPT_NAME = "vault-guardian-report";
-const SYSTEM_PROMPT_FALLBACK = readFileSync(path.join(promptDirectory, "system-prompt.md"), "utf8").trim();
+const MASTER_PASSWORD_INSTRUCTIONS = readFileSync(
+  path.join(promptDirectory, "master-password-instructions.md"),
+  "utf8",
+).trim();
+const SYSTEM_PROMPT_FALLBACK = `${readFileSync(path.join(promptDirectory, "system-prompt.md"), "utf8").trim()}\n\n${MASTER_PASSWORD_INSTRUCTIONS}`;
 const REPORT_PROMPT_FALLBACK = readFileSync(path.join(promptDirectory, "report-prompt.md"), "utf8").trim();
 
 test("the general system prompt describes the tools and never requests a password", () => {
@@ -31,7 +35,7 @@ test("the general system prompt describes the tools and never requests a passwor
     path.join(promptDirectory, "system-prompt.md"),
     "utf8",
   ).trim();
-  assert.equal(prompt, file);
+  assert.equal(prompt, `${file}\n\n${MASTER_PASSWORD_INSTRUCTIONS}`);
   assert.match(prompt, /Never ask for, accept, or repeat a password/);
   assert.match(prompt, /If the needed context is not in the chain, say you do not know what the user refers to and do not guess/);
   assert.match(prompt, /include the vault name and real Bitwarden username, not the id/);
@@ -59,6 +63,11 @@ test("the general system prompt describes the tools and never requests a passwor
     assert.equal(prompt.includes(obsolete), false, `prompt mentions obsolete ${obsolete}`);
   }
   assert.equal(prompt.includes("pwned_count"), false);
+  assert.match(prompt, /Use `get_master_password_metrics` only when the user explicitly asks/);
+  assert.match(prompt, /Never call it for routine replies or reports, including daily checks/);
+  assert.match(prompt, /If `check_status` is `error`.*may be stale/s);
+  assert.match(prompt, /`age_days` is time since this snapshot was observed, not the password's actual age/);
+  assert.match(prompt, /Strength is a heuristic and entropy is character-frequency based/);
 });
 
 test("the local report prompt keeps the report format separate", async () => {
@@ -143,7 +152,7 @@ test("Langfuse prompt loads use the production text prompt and cache it", async 
   const load = () => client.loadSystemPrompt();
   const concurrent = await Promise.all([load(), load()]);
   assert.deepEqual(concurrent[0], {
-    text: "remote system prompt v1",
+    text: `remote system prompt v1\n\n${MASTER_PASSWORD_INSTRUCTIONS}`,
     version: 12,
     promptName: SYSTEM_PROMPT_NAME,
   });
@@ -156,7 +165,7 @@ test("Langfuse prompt loads use the production text prompt and cache it", async 
 
   currentTime += 1;
   assert.deepEqual(await load(), {
-    text: "remote system prompt v2",
+    text: `remote system prompt v2\n\n${MASTER_PASSWORD_INSTRUCTIONS}`,
     version: 13,
     promptName: SYSTEM_PROMPT_NAME,
   });
@@ -176,6 +185,31 @@ test("missing Langfuse credentials return the local fallback without fetching", 
   assert.equal(fallback.text, SYSTEM_PROMPT_FALLBACK);
   assert.equal(fallback.version, null);
   assert.equal(requests, 0);
+});
+
+test("older Langfuse system prompts receive the current master-password guidance", async () => {
+  const client = createPromptClient(
+    {
+      baseUrl: "https://langfuse.example",
+      publicKey: "public-test",
+      secretKey: "secret-test",
+    },
+    {
+      fetch: async () => new Response(JSON.stringify({
+        name: SYSTEM_PROMPT_NAME,
+        type: "text",
+        prompt: "older production instructions without master-password guidance",
+        version: 1,
+      }), { status: 200 }),
+    },
+  );
+
+  const loaded = await client.loadSystemPrompt();
+  assert.match(loaded.text, /^older production instructions without master-password guidance\n\n/);
+  assert.match(loaded.text, /Use `get_master_password_metrics` only when the user explicitly asks/);
+  assert.match(loaded.text, /Never call it for routine replies or reports, including daily checks/);
+  assert.match(loaded.text, /If `check_status` is `error`.*may be stale/s);
+  assert.equal(loaded.version, 1);
 });
 
 test("invalid Langfuse base URLs fall back without sending credentials", async (t) => {
