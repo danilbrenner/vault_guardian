@@ -13,6 +13,7 @@ services:
       - bw_client_id
       - bw_client_secret
       - bw_master_password
+      - bw_master_password_hmac_key
     volumes:
       - bw-data:/var/lib/bw
       - mcp-important-data:/var/lib/bw-mcp
@@ -72,3 +73,5 @@ secrets:
     file: ./secrets/bw_client_secret
   bw_master_password:
     file: ./secrets/bw_master_password
+  bw_master_password_hmac_key:
+    file: ./secrets/master-password/bw_master_password_hmac_key
