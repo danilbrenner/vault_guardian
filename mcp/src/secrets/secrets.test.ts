@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 
-import { fileSource } from "./secrets.ts";
+import { fileSource, loadMasterPasswordHmacKey } from "./secrets.ts";
 
 const CLIENT_ID_FILE = "bw_client_id";
 const CLIENT_SECRET_FILE = "bw_client_secret";
@@ -60,6 +60,67 @@ test("an empty secret file is an error", () => {
     assert.throws(() => fileSource(dir).loadClientSecret(), /empty/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("an absent master-password HMAC key is unconfigured", () => {
+  const dir = tempDir();
+  try {
+    assert.equal(loadMasterPasswordHmacKey(dir), undefined);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("loads a canonical Base64 HMAC key with the shared final-newline handling", () => {
+  const dir = tempDir();
+  const key = Uint8Array.from({ length: 33 }, (_value, index) => index);
+  try {
+    writeSecret(dir, "bw_master_password_hmac_key", `${Buffer.from(key).toString("base64")}\r\n`);
+    assert.deepEqual(loadMasterPasswordHmacKey(dir), key);
+  } finally {
+    key.fill(0);
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("rejects malformed, noncanonical, and undersized HMAC keys without exposing content", () => {
+  const dir = tempDir();
+  const invalid = [
+    "not base64",
+    "AAAA AAAA", // whitespace
+    Buffer.from(new Uint8Array(32)).toString("base64").replace(/=+$/, ""), // unpadded
+    "",
+    // Decodes to 32 bytes, but has non-zero trailing pad bits.
+    `${"A".repeat(42)}B=`,
+    Buffer.from("short").toString("base64"),
+  ];
+  try {
+    for (const encoded of invalid) {
+      writeSecret(dir, "bw_master_password_hmac_key", encoded);
+      assert.throws(
+        () => loadMasterPasswordHmacKey(dir),
+        (error: unknown) => error instanceof Error &&
+          error.message === "secrets: HMAC key is invalid" &&
+          (encoded === "" || !error.message.includes(encoded)),
+      );
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("reports non-missing HMAC secret read failures with a sanitized error", () => {
+  const parent = tempDir();
+  const file = path.join(parent, "not-a-directory");
+  writeFileSync(file, "synthetic");
+  try {
+    assert.throws(
+      () => loadMasterPasswordHmacKey(file),
+      (error: unknown) => error instanceof Error && error.message === "secrets: HMAC key could not be loaded",
+    );
+  } finally {
+    rmSync(parent, { recursive: true, force: true });
   }
 });
 
