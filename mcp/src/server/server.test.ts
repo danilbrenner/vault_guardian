@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { once } from "node:events";
 import { test, type TestContext } from "node:test";
 import { setImmediate } from "node:timers/promises";
+import { trace } from "@opentelemetry/api";
+import { InMemorySpanExporter, SimpleSpanProcessor, TracerProvider } from "@opentelemetry/sdk-trace";
 import { bitwardenCli } from "../bw/cli.ts";
 import type { BwRunner } from "../bw/runner.ts";
 import { VaultCache } from "../cache/cache.ts";
@@ -317,6 +319,67 @@ test("master password metrics reject arguments and report database errors generi
   assert.equal((toolLogs[0] as { tool: string }).tool, "get_master_password_metrics");
   assert.doesNotMatch(JSON.stringify({ failure, toolLogs }), /private-master-password/);
   assert.deepEqual(calls, []);
+});
+
+test("HTTP, RPC, and tool failures are traced without request content", async (t) => {
+  trace.disable();
+  const exporter = new InMemorySpanExporter();
+  const provider = new TracerProvider({
+    spanProcessors: [new SimpleSpanProcessor({ exporter })],
+  });
+  trace.setGlobalTracerProvider(provider);
+
+  const { base, headers, initialize, rpc } = await fixture(t);
+  const session = await initialize();
+  assert.equal((await rpc("notifications/initialized", {}, session)).response.status, 202);
+  const failedTool = await rpc("tools/call", {
+    name: "get_item",
+    arguments: { id: "private-item-identifier" },
+  }, session);
+  assert.ok(failedTool.body.result, JSON.stringify(failedTool.body));
+  assert.equal(failedTool.body.result.isError, true);
+
+  const failedRPC = await rpc("tools/call", { name: "unknown_private_tool" }, session);
+  assert.ok(failedRPC.body.error);
+
+  const unknownMethod = await rpc("private_unknown_method", {}, session);
+  assert.ok(unknownMethod.body.error);
+
+  const failedHTTP = await fetch(`${base}/not-mcp`, { headers });
+  assert.equal(failedHTTP.status, 404);
+  await failedHTTP.text();
+
+  const spans = exporter.getFinishedSpans();
+  const request = spans.find((span) => span.name === "mcp.request" && span.attributes["http.response.status_code"] === 404);
+  const toolSpan = spans.find((span) => span.name === "mcp.tool" && span.status.code === 2);
+  const rpcSpan = spans.find((span) =>
+    span.name === "mcp.rpc" && span.spanContext().spanId === toolSpan?.parentSpanContext?.spanId);
+  const failedRpcSpan = spans.find((span) => span.name === "mcp.rpc" && span.status.code === 2);
+  const unknownMethodSpan = spans.find((span) =>
+    span.name === "mcp.rpc" && span.attributes["mcp.rpc.method"] === "unknown" && span.status.code === 2);
+  assert.ok(request);
+  assert.ok(rpcSpan);
+  assert.ok(failedRpcSpan);
+  assert.ok(unknownMethodSpan);
+  assert.ok(toolSpan);
+  assert.equal(request.spanContext().traceId, "1234567890abcdef1234567890abcdef");
+  assert.equal(rpcSpan.spanContext().traceId, request.spanContext().traceId);
+  assert.equal(toolSpan.parentSpanContext?.spanId, rpcSpan.spanContext().spanId);
+  assert.equal(failedRpcSpan.attributes["mcp.rpc.method"], "tools/call");
+  assert.equal(toolSpan.attributes["mcp.tool.name"], "get_item");
+  const recorded = JSON.stringify(spans.map(({ name, status, attributes, events }) => ({
+    name,
+    status,
+    attributes,
+    events,
+  })));
+  assert.equal(recorded.includes("private-item-identifier"), false);
+  assert.equal(recorded.includes("unknown_private_tool"), false);
+  assert.equal(recorded.includes("private_unknown_method"), false);
+  for (const span of spans) assert.deepEqual(span.events, []);
+
+  await provider.shutdown();
+  trace.disable();
 });
 
 test("important tools join notes to public logins and use vault-wide duplicate counts", async (t) => {

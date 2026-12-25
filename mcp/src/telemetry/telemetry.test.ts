@@ -10,10 +10,15 @@ import {
 } from "@opentelemetry/sdk-trace";
 
 import {
+  markSpanFailed,
   recordCommunicationFailure,
   requestContext,
   setupTelemetry,
   startServe,
+  startStartup,
+  startTool,
+  traceMasterPasswordCheck,
+  traceRPC,
   traceRefresh,
 } from "./telemetry.ts";
 
@@ -97,6 +102,55 @@ test("telemetry setup validates the OTLP endpoint and supports a propagated ID w
   } as unknown as IncomingMessage);
   assert.equal(recordCommunicationFailure(parent), propagatedTraceId);
   await telemetry.shutdown();
+});
+
+test("MCP operation spans carry errors without recording exception content", async () => {
+  const exporter = new InMemorySpanExporter();
+  trace.disable();
+  const provider = new TracerProvider({
+    spanProcessors: [new SimpleSpanProcessor({ exporter })],
+  });
+  trace.setGlobalTracerProvider(provider);
+  const parent = requestContext({
+    headers: {
+      traceparent: "00-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-bbbbbbbbbbbbbbbb-01",
+    },
+  } as unknown as IncomingMessage);
+
+  const startup = startStartup();
+  markSpanFailed(startup, "MCP startup failed");
+  startup.end();
+
+  await traceRPC(parent, "tools/call", (rpcContext) => {
+    const tool = startTool(rpcContext, "get_master_password_metrics");
+    markSpanFailed(tool, "get_master_password_metrics failed");
+    tool.end();
+  });
+  assert.equal(traceMasterPasswordCheck(true, () => "error"), "error");
+
+  const spans = exporter.getFinishedSpans();
+  assert.deepEqual(spans.map(({ name }) => name), [
+    "mcp.startup",
+    "mcp.tool",
+    "mcp.rpc",
+    "mcp.master_password.check",
+  ]);
+  assert.deepEqual(spans.map(({ status }) => status.code), [2, 2, 0, 2]);
+  assert.deepEqual(spans[1]?.attributes, { "mcp.tool.name": "get_master_password_metrics" });
+  assert.deepEqual(spans[2]?.attributes, { "mcp.rpc.method": "tools/call" });
+  assert.deepEqual(spans[3]?.attributes, {
+    "mcp.master_password.initial": true,
+    "mcp.master_password.result": "error",
+  });
+  for (const span of spans) assert.deepEqual(span.events, []);
+  assert.equal(JSON.stringify(spans.map(({ attributes, status, events }) => ({
+    attributes,
+    status,
+    events,
+  }))).includes("private"), false);
+
+  await provider.shutdown();
+  trace.disable();
 });
 
 test("communication failure returns an empty trace ID when no context is available", () => {

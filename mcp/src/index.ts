@@ -7,7 +7,7 @@ import { ImportantStore } from "./important/important-store.ts";
 import { fileSource } from "./secrets/secrets.ts";
 import { createMasterPasswordScheduler } from "./master-password/scheduler.ts";
 import { createMcpHttpServer, mcpPath } from "./server/server.ts";
-import { setupTelemetry, startServe } from "./telemetry/telemetry.ts";
+import { markSpanFailed, setupTelemetry, startServe, startStartup } from "./telemetry/telemetry.ts";
 
 function listenAddress(address: string) {
   const match = /^(?:(?:\[([^\]]+)\]|([^:]*)):)?(\d+)$/.exec(address);
@@ -19,6 +19,8 @@ async function run() {
   const address = listenAddress(process.env.MCP_ADDR || ":8080");
   const telemetry = setupTelemetry();
   const span = startServe();
+  const startupSpan = startStartup();
+  let startupComplete = false;
   const cli = bitwardenCli(execRunner(), process.env.BW_DATA_DIR || "/var/lib/bw");
   const secretsDir = process.env.BW_SECRETS_DIR || "/run/secrets";
   const secrets = fileSource(secretsDir);
@@ -51,13 +53,17 @@ async function run() {
       http.once("error", reject);
       stop.signal.addEventListener("abort", () => { void close().then(resolve, reject); }, { once: true });
       http.listen(address, () => {
+        startupComplete = true;
+        startupSpan.end();
         console.info("MCP server listening", { endpoint: mcpPath });
       });
     });
   } catch (error) {
+    markSpanFailed(startupSpan, "MCP startup failed");
     span.setStatus({ code: SpanStatusCode.ERROR, message: "MCP serve failed" });
     throw error;
   } finally {
+    if (!startupComplete) startupSpan.end();
     process.removeListener("SIGINT", onSignal);
     process.removeListener("SIGTERM", onSignal);
     masterPassword?.stop();

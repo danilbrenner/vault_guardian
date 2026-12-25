@@ -6,7 +6,7 @@ import type { MasterPasswordStore } from "../master-password/store.ts";
 import { BwCommandError, BwOutputError } from "../bw/cli.ts";
 import { importantIdSchema, masterPasswordMetricsSchema, type Login } from "../model/model.ts";
 import { filterLogins, findDuplicateGroups } from "./filters.ts";
-import { recordToolFailure } from "../telemetry/telemetry.ts";
+import { markSpanFailed, recordToolFailure, startTool } from "../telemetry/telemetry.ts";
 
 type MasterPasswordRead = ReturnType<MasterPasswordStore["readCurrent"]>;
 export type MasterPasswordReader = () => MasterPasswordRead;
@@ -185,44 +185,53 @@ function tool<Input extends z.ZodType, Output extends z.ZodType>(
       outputSchema: wireSchema(output),
     },
     async call(args: unknown, context: ToolContext) {
-      const parsed = input.safeParse(args);
-      if (!parsed.success) return toolError("invalid tool arguments");
+      const span = startTool(context.parent, name);
       try {
-        const value = output.parse(await run(parsed.data, context));
-        return {
-          content: [{ type: "text", text: JSON.stringify(value) }],
-          structuredContent: value,
-        };
-      } catch (error) {
-        // CLI stderr, model validation errors, and vault fields stay internal.
-        if (!(error instanceof ToolError)) {
-          const fields: ToolFailureFields = {
-            tool: name,
-            error_type: error instanceof BwCommandError
-              ? "BwCommandError"
-              : error instanceof BwOutputError
-                ? "BwOutputError"
-                : error instanceof Error ? "Error" : "UnknownError",
-          };
-          const stack = errorStack(error);
-          if (stack) fields.stack = stack;
-          const traceId = recordToolFailure(context.parent);
-          if (traceId) fields.trace_id = traceId;
-          if (error instanceof BwCommandError) {
-            fields.bw_command = error.command;
-            fields.bw_failure = error.failure;
-            if (error.exitCode !== undefined) fields.bw_exit_code = error.exitCode;
-          } else if (error instanceof BwOutputError) {
-            fields.bw_command = error.command;
-            fields.bw_failure = "output";
-            fields.bw_output_failure = error.failure;
-            if (error.fields.length > 0) fields.bw_output_fields = error.fields;
-            if (error.issueCodes.length > 0) fields.bw_output_issue_codes = error.issueCodes;
-            if (error.safeOutput !== undefined) fields.bw_status_output = error.safeOutput;
-          }
-          context.logToolFailure(fields);
+        const parsed = input.safeParse(args);
+        if (!parsed.success) {
+          markSpanFailed(span, "Invalid tool arguments");
+          return toolError("invalid tool arguments");
         }
-        return toolError(error instanceof ToolError ? error.message : `${name} failed`);
+        try {
+          const value = output.parse(await run(parsed.data, context));
+          return {
+            content: [{ type: "text", text: JSON.stringify(value) }],
+            structuredContent: value,
+          };
+        } catch (error) {
+          markSpanFailed(span, `${name} failed`);
+          // CLI stderr, model validation errors, and vault fields stay internal.
+          if (!(error instanceof ToolError)) {
+            const fields: ToolFailureFields = {
+              tool: name,
+              error_type: error instanceof BwCommandError
+                ? "BwCommandError"
+                : error instanceof BwOutputError
+                  ? "BwOutputError"
+                  : error instanceof Error ? "Error" : "UnknownError",
+            };
+            const stack = errorStack(error);
+            if (stack) fields.stack = stack;
+            const traceId = recordToolFailure(context.parent, span);
+            if (traceId) fields.trace_id = traceId;
+            if (error instanceof BwCommandError) {
+              fields.bw_command = error.command;
+              fields.bw_failure = error.failure;
+              if (error.exitCode !== undefined) fields.bw_exit_code = error.exitCode;
+            } else if (error instanceof BwOutputError) {
+              fields.bw_command = error.command;
+              fields.bw_failure = "output";
+              fields.bw_output_failure = error.failure;
+              if (error.fields.length > 0) fields.bw_output_fields = error.fields;
+              if (error.issueCodes.length > 0) fields.bw_output_issue_codes = error.issueCodes;
+              if (error.safeOutput !== undefined) fields.bw_status_output = error.safeOutput;
+            }
+            context.logToolFailure(fields);
+          }
+          return toolError(error instanceof ToolError ? error.message : `${name} failed`);
+        }
+      } finally {
+        span.end();
       }
     },
   };
