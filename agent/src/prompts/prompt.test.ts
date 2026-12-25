@@ -11,6 +11,7 @@ const TOOLS = [
   "list_items",
   "get_item",
   "get_duplicates",
+  "get_master_password_metrics",
   "force_sync",
   "cache_status",
   "list_important",
@@ -22,20 +23,12 @@ const TOOLS = [
 const promptDirectory = path.dirname(fileURLToPath(import.meta.url));
 const SYSTEM_PROMPT_NAME = "vault-guardian-system";
 const REPORT_PROMPT_NAME = "vault-guardian-report";
-const MASTER_PASSWORD_INSTRUCTIONS = readFileSync(
-  path.join(promptDirectory, "master-password-instructions.md"),
-  "utf8",
-).trim();
-const SYSTEM_PROMPT_FALLBACK = `${readFileSync(path.join(promptDirectory, "system-prompt.md"), "utf8").trim()}\n\n${MASTER_PASSWORD_INSTRUCTIONS}`;
+const SYSTEM_PROMPT_FALLBACK = readFileSync(path.join(promptDirectory, "system-prompt.md"), "utf8").trim();
 const REPORT_PROMPT_FALLBACK = readFileSync(path.join(promptDirectory, "report-prompt.md"), "utf8").trim();
 
 test("the general system prompt describes the tools and never requests a password", () => {
   const prompt = SYSTEM_PROMPT_FALLBACK;
-  const file = readFileSync(
-    path.join(promptDirectory, "system-prompt.md"),
-    "utf8",
-  ).trim();
-  assert.equal(prompt, `${file}\n\n${MASTER_PASSWORD_INSTRUCTIONS}`);
+  assert.equal(prompt, readFileSync(path.join(promptDirectory, "system-prompt.md"), "utf8").trim());
   assert.match(prompt, /Never ask for, accept, or repeat a password/);
   assert.match(prompt, /If the needed context is not in the chain, say you do not know what the user refers to and do not guess/);
   assert.match(prompt, /include the vault name and real Bitwarden username, not the id/);
@@ -152,7 +145,7 @@ test("Langfuse prompt loads use the production text prompt and cache it", async 
   const load = () => client.loadSystemPrompt();
   const concurrent = await Promise.all([load(), load()]);
   assert.deepEqual(concurrent[0], {
-    text: `remote system prompt v1\n\n${MASTER_PASSWORD_INSTRUCTIONS}`,
+    text: "remote system prompt v1",
     version: 12,
     promptName: SYSTEM_PROMPT_NAME,
   });
@@ -165,7 +158,7 @@ test("Langfuse prompt loads use the production text prompt and cache it", async 
 
   currentTime += 1;
   assert.deepEqual(await load(), {
-    text: `remote system prompt v2\n\n${MASTER_PASSWORD_INSTRUCTIONS}`,
+    text: "remote system prompt v2",
     version: 13,
     promptName: SYSTEM_PROMPT_NAME,
   });
@@ -187,7 +180,7 @@ test("missing Langfuse credentials return the local fallback without fetching", 
   assert.equal(requests, 0);
 });
 
-test("older Langfuse system prompts receive the current master-password guidance", async () => {
+test("Langfuse system prompts are returned unchanged", async () => {
   const client = createPromptClient(
     {
       baseUrl: "https://langfuse.example",
@@ -205,10 +198,8 @@ test("older Langfuse system prompts receive the current master-password guidance
   );
 
   const loaded = await client.loadSystemPrompt();
-  assert.match(loaded.text, /^older production instructions without master-password guidance\n\n/);
-  assert.match(loaded.text, /Use `get_master_password_metrics` only when the user explicitly asks/);
-  assert.match(loaded.text, /Never call it for routine replies or reports, including daily checks/);
-  assert.match(loaded.text, /If `check_status` is `error`.*may be stale/s);
+  assert.equal(loaded.text, "older production instructions without master-password guidance");
+  assert.equal(loaded.text.includes("get_master_password_metrics"), false);
   assert.equal(loaded.version, 1);
 });
 

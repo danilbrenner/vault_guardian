@@ -18,15 +18,10 @@ import { reportTools } from "../prompts/report-tool.ts";
 import { generateReply, type ReplyRequest } from "./reply.ts";
 import { createAgentOpenTelemetry } from "../telemetry.ts";
 
-const SYSTEM_PROMPT_BASE = readFileSync(
+const SYSTEM_PROMPT_FALLBACK = readFileSync(
   path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "prompts", "system-prompt.md"),
   "utf8",
 ).trim();
-const MASTER_PASSWORD_INSTRUCTIONS = readFileSync(
-  path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "prompts", "master-password-instructions.md"),
-  "utf8",
-).trim();
-const SYSTEM_PROMPT_FALLBACK = `${SYSTEM_PROMPT_BASE}\n\n${MASTER_PASSWORD_INSTRUCTIONS}`;
 const REPORT_PROMPT_NAME = "vault-guardian-report";
 
 async function completeReply(
@@ -318,6 +313,11 @@ test("an empty completion is not sent", async () => {
 test("the prompt does not request a password and there is no password field", () => {
   const prompt = SYSTEM_PROMPT_FALLBACK;
   assert.match(prompt, /Never ask for, accept, or repeat a password/);
+  assert.match(prompt, /Use `get_master_password_metrics` only when the user explicitly asks/);
+  assert.match(prompt, /Never call it for routine replies or reports, including daily checks/);
+  assert.match(prompt, /If `check_status` is `error`.*may be stale/s);
+  assert.match(prompt, /`age_days` is time since this snapshot was observed, not the password's actual age/);
+  assert.match(prompt, /Strength is a heuristic and entropy is character-frequency based/);
   assert.equal(/\bpassword\s*:/.test(prompt), false);
   const src = source("reply.ts");
   assert.equal(src.includes("HARDCODED_PROMPT"), false);
