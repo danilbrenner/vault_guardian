@@ -2,6 +2,22 @@ import type { DatabaseSync } from "node:sqlite";
 
 type Migration = (database: DatabaseSync) => void;
 
+export function transaction<T>(database: DatabaseSync, run: () => T): T {
+  database.exec("BEGIN IMMEDIATE");
+  try {
+    const result = run();
+    database.exec("COMMIT");
+    return result;
+  } catch (error) {
+    try {
+      database.exec("ROLLBACK");
+    } catch {
+      // Preserve the original failure.
+    }
+    throw error;
+  }
+}
+
 const migrations: Migration[] = [
   (database) => {
     database.exec(`
@@ -33,8 +49,7 @@ const migrations: Migration[] = [
 
 export function migrate(database: DatabaseSync): void {
   while (true) {
-    database.exec("BEGIN IMMEDIATE");
-    try {
+    const isCurrent = transaction(database, () => {
       const { user_version: currentVersion } = database.prepare("PRAGMA user_version").get() as {
         user_version: number;
       };
@@ -44,21 +59,12 @@ export function migrate(database: DatabaseSync): void {
           `Database schema version ${currentVersion} is newer than supported version ${migrations.length}`,
         );
       }
-      if (currentVersion === migrations.length) {
-        database.exec("COMMIT");
-        return;
-      }
+      if (currentVersion === migrations.length) return true;
 
       migrations[currentVersion](database);
       database.exec(`PRAGMA user_version = ${currentVersion + 1}`);
-      database.exec("COMMIT");
-    } catch (error) {
-      try {
-        database.exec("ROLLBACK");
-      } catch {
-        // Preserve the original failure.
-      }
-      throw error;
-    }
+      return false;
+    });
+    if (isCurrent) return;
   }
 }

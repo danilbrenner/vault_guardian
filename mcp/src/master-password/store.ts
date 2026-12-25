@@ -6,7 +6,7 @@ import {
   type MasterPasswordMeasurement,
   type MasterPasswordSnapshot,
 } from "../model/model.ts";
-import { migrate } from "../storage/migrations.ts";
+import { migrate, transaction } from "../storage/db.ts";
 
 type CurrentMasterPassword = {
   snapshot: Omit<MasterPasswordSnapshot, "hmac">;
@@ -32,7 +32,7 @@ export class MasterPasswordStore {
     masterPasswordSnapshotSchema.shape.hmac.parse(hmac);
     masterPasswordSnapshotSchema.shape.observed_at.parse(checkedAt);
 
-    this.transaction(() => {
+    transaction(this.database, () => {
       const latest = this.database.prepare(
         "SELECT hmac FROM master_password_snapshots ORDER BY id DESC LIMIT 1",
       ).get() as { hmac: string } | undefined;
@@ -122,21 +122,5 @@ export class MasterPasswordStore {
 
   close(): void {
     this.database.close();
-  }
-
-  private transaction<T>(operation: () => T): T {
-    this.database.exec("BEGIN IMMEDIATE");
-    try {
-      const result = operation();
-      this.database.exec("COMMIT");
-      return result;
-    } catch (error) {
-      try {
-        this.database.exec("ROLLBACK");
-      } catch {
-        // Preserve the original failure.
-      }
-      throw error;
-    }
   }
 }

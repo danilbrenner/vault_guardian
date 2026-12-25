@@ -4,7 +4,45 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
-import { migrate } from "./migrations.ts";
+import { migrate, transaction } from "./db.ts";
+
+test("transaction commits and returns the callback result", () => {
+  const database = new DatabaseSync(":memory:");
+  try {
+    database.exec("CREATE TABLE values_table (value TEXT NOT NULL)");
+    const result = transaction(database, () => {
+      database.prepare("INSERT INTO values_table (value) VALUES (?)").run("committed");
+      return "result";
+    });
+
+    assert.equal(result, "result");
+    assert.deepEqual(
+      database.prepare("SELECT value FROM values_table").all().map((row) => ({ ...row })),
+      [{ value: "committed" }],
+    );
+  } finally {
+    database.close();
+  }
+});
+
+test("transaction rolls back callback failures and preserves the original error", () => {
+  const database = new DatabaseSync(":memory:");
+  try {
+    database.exec("CREATE TABLE values_table (value TEXT NOT NULL)");
+    const failure = new Error("callback failed");
+
+    assert.throws(
+      () => transaction(database, () => {
+        database.prepare("INSERT INTO values_table (value) VALUES (?)").run("rolled back");
+        throw failure;
+      }),
+      (error) => error === failure,
+    );
+    assert.deepEqual(database.prepare("SELECT value FROM values_table").all(), []);
+  } finally {
+    database.close();
+  }
+});
 
 test("migrates a legacy database without changing existing important or master-password data", () => {
   const dir = mkdtempSync(path.join(tmpdir(), "mcp-migrations-"));

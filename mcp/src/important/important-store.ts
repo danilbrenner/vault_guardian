@@ -2,7 +2,7 @@ import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { importantIdSchema, importantItem, type ImportantItem } from "../model/model.ts";
-import { migrate } from "../storage/migrations.ts";
+import { migrate } from "../storage/db.ts";
 
 export class ImportantStore {
   private readonly database: DatabaseSync;
