@@ -6,6 +6,7 @@ import {
   type MasterPasswordMeasurement,
   type MasterPasswordSnapshot,
 } from "../model/model.ts";
+import { migrate } from "../storage/migrations.ts";
 
 type CurrentMasterPassword = {
   snapshot: Omit<MasterPasswordSnapshot, "hmac">;
@@ -20,26 +21,7 @@ export class MasterPasswordStore {
     mkdirSync(dirname(path), { recursive: true });
     this.database = new DatabaseSync(path);
     try {
-      this.database.exec(`
-        CREATE TABLE IF NOT EXISTS master_password_snapshots (
-          id INTEGER PRIMARY KEY,
-          hmac TEXT NOT NULL,
-          observed_at TEXT NOT NULL,
-          length INTEGER NOT NULL,
-          entropy REAL NOT NULL,
-          strength TEXT NOT NULL,
-          previously_used INTEGER NOT NULL CHECK (previously_used IN (0, 1))
-        );
-        CREATE INDEX IF NOT EXISTS master_password_snapshots_hmac
-          ON master_password_snapshots (hmac);
-        CREATE TABLE IF NOT EXISTS master_password_check (
-          id INTEGER PRIMARY KEY CHECK (id = 1),
-          last_checked_at TEXT,
-          check_status TEXT NOT NULL CHECK (check_status IN ('ok', 'error'))
-        );
-        INSERT OR IGNORE INTO master_password_check (id, last_checked_at, check_status)
-          VALUES (1, NULL, 'ok');
-      `);
+      migrate(this.database);
     } catch (error) {
       this.database.close();
       throw error;

@@ -2,6 +2,7 @@ import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { importantIdSchema, importantItem, type ImportantItem } from "../model/model.ts";
+import { migrate } from "../storage/migrations.ts";
 
 export class ImportantStore {
   private readonly database: DatabaseSync;
@@ -13,12 +14,7 @@ export class ImportantStore {
     mkdirSync(dirname(path), { recursive: true });
     this.database = new DatabaseSync(path);
     try {
-      this.database.exec(`
-        CREATE TABLE IF NOT EXISTS important (
-          id TEXT PRIMARY KEY NOT NULL,
-          note TEXT NOT NULL
-        )
-      `);
+      migrate(this.database);
       // Node 22 truncates SQLite text results at embedded NUL characters.
       this.listStatement = this.database.prepare("SELECT id, CAST(note AS BLOB) AS note FROM important ORDER BY id");
       this.upsertStatement = this.database.prepare(`
