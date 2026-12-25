@@ -1,14 +1,23 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
-import type { Context } from "@opentelemetry/api";
+import { context, type Context } from "@opentelemetry/api";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { Protocol } from "@modelcontextprotocol/sdk/shared/protocol.js";
 import { CallToolRequestSchema, ErrorCode, ListToolsRequestSchema, McpError } from "@modelcontextprotocol/sdk/types.js";
 import type { VaultCache } from "../cache/cache.ts";
 import type { ImportantStore } from "../important/important-store.ts";
-import { recordCommunicationFailure, requestContext } from "../telemetry/telemetry.ts";
+import {
+  markSpanFailed,
+  recordCommunicationFailure,
+  recordProtocolFailure,
+  requestContext,
+  requestSpanContext,
+  startRequest,
+  traceRPC,
+  traceUnknownRPC,
+} from "../telemetry/telemetry.ts";
 import { vaultTools, type MasterPasswordReader, type ToolFailureLogger } from "./tools.ts";
 
 export const mcpPath = "/mcp";
@@ -51,6 +60,15 @@ export function createMcpHttpServer(
     });
     const { server } = mcp;
     server.registerCapabilities({ tools: {} });
+    server.onerror = () => {
+      recordProtocolFailure(requests.getStore()?.parent ?? context.active());
+    };
+    server.fallbackRequestHandler = async () => {
+      const parent = requests.getStore()?.parent ?? context.active();
+      return traceUnknownRPC(parent, async () => {
+        throw new McpError(ErrorCode.MethodNotFound, "method not found");
+      });
+    };
     let initialized = false;
     server.oninitialized = () => { initialized = true; };
     server.onclose = () => {
@@ -65,8 +83,11 @@ export function createMcpHttpServer(
     }
 
     server.setRequestHandler(ListToolsRequestSchema, () => {
-      requireInitialized("tools/list");
-      return { tools: tools.map(({ spec }) => spec) };
+      const exchange = requests.getStore()!;
+      return traceRPC(exchange.parent, "tools/list", () => {
+        requireInitialized("tools/list");
+        return { tools: tools.map(({ spec }) => spec) };
+      });
     });
 
     // The Go server publishes an array schema and structured array for get_duplicates.
@@ -74,38 +95,67 @@ export function createMcpHttpServer(
     // still validates the request; tools.ts validates each result against its own schema.
     const setToolHandler: typeof server.setRequestHandler = Protocol.prototype.setRequestHandler.bind(server);
     setToolHandler(CallToolRequestSchema, (request, { signal }) => {
-      requireInitialized("tools/call");
-      const tool = tools.find(({ spec }) => spec.name === request.params.name);
-      if (!tool) throw new McpError(ErrorCode.InvalidParams, "unknown tool");
       const exchange = requests.getStore()!;
-      return tool.call(request.params.arguments ?? {}, {
-        parent: exchange.parent,
-        signal: AbortSignal.any([signal, exchange.signal, shutdown.signal]),
-        logToolFailure,
-      });
+      return traceRPC<Awaited<ReturnType<(typeof tools)[number]["call"]>>>(
+        exchange.parent,
+        "tools/call",
+        (parent) => {
+          requireInitialized("tools/call");
+          const tool = tools.find(({ spec }) => spec.name === request.params.name);
+          if (!tool) throw new McpError(ErrorCode.InvalidParams, "unknown tool");
+          return tool.call(request.params.arguments ?? {}, {
+            parent,
+            signal: AbortSignal.any([signal, exchange.signal, shutdown.signal]),
+            logToolFailure,
+          });
+        },
+      );
     });
     return { mcp, transport };
   }
 
   async function handle(request: IncomingMessage, response: ServerResponse) {
+    const remoteParent = requestContext(request);
+    const span = startRequest(remoteParent);
+    const isMcpRequest = request.url?.split("?", 1)[0] === mcpPath;
+    const disconnected = new AbortController();
+    const exchange: RequestState = {
+      parent: requestSpanContext(remoteParent, span),
+      signal: disconnected.signal,
+    };
+    let completed = false;
+    const complete = (interrupted = false) => {
+      if (completed) return;
+      completed = true;
+      const { statusCode: status } = response;
+      span.setAttribute("http.response.status_code", status);
+      try {
+        if (status >= 400 || exchange.earlyMethod || interrupted) {
+          markSpanFailed(span, interrupted ? "MCP request interrupted" : "MCP request failed");
+          if (isMcpRequest) {
+            const traceId = recordCommunicationFailure(exchange.parent, span);
+            const fields: SessionFailure = { status };
+            if (traceId) fields.trace_id = traceId;
+            if (exchange.earlyMethod) fields.method = exchange.earlyMethod;
+            logSessionFailure(fields);
+          }
+        }
+      } finally {
+        span.end();
+      }
+    };
+    response.once("finish", () => complete());
+    response.once("close", () => {
+      if (!response.writableFinished) complete(true);
+    });
+    response.once("close", () => {
+      if (!response.writableFinished) disconnected.abort();
+    });
+
     if (request.url?.split("?", 1)[0] !== mcpPath) {
       response.writeHead(404).end();
       return;
     }
-    const disconnected = new AbortController();
-    const exchange: RequestState = { parent: requestContext(request), signal: disconnected.signal };
-    response.once("close", () => {
-      if (!response.writableFinished) disconnected.abort();
-    });
-    response.once("finish", () => {
-      const { statusCode: status } = response;
-      if (status < 400 && !exchange.earlyMethod) return;
-      const traceId = recordCommunicationFailure(exchange.parent);
-      const fields: SessionFailure = { status };
-      if (traceId) fields.trace_id = traceId;
-      if (exchange.earlyMethod) fields.method = exchange.earlyMethod;
-      logSessionFailure(fields);
-    });
 
     const sessionId = request.headers["mcp-session-id"];
     const existing = typeof sessionId === "string" ? sessions.get(sessionId) : undefined;

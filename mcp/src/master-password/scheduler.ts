@@ -1,6 +1,7 @@
 import { MasterPasswordStore } from "./store.ts";
 import { withMasterPasswordObservation } from "./observation.ts";
 import { loadMasterPasswordHmacKey } from "../secrets/secrets.ts";
+import { traceMasterPasswordCheck } from "../telemetry/telemetry.ts";
 
 const DAILY = 24 * 60 * 60 * 1000;
 const HOURLY = 60 * 60 * 1000;
@@ -130,7 +131,7 @@ export function createMasterPasswordScheduler(options: MasterPasswordSchedulerOp
       retriesScheduled = 0;
     }
 
-    const result = performCheck(initial);
+    const result = traceMasterPasswordCheck(initial, () => performCheck(initial));
     if (result === "unconfigured") return;
     if (result === "success") {
       retriesScheduled = 0;

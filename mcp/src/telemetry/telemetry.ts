@@ -44,6 +44,91 @@ export function startServe(): Span {
   return trace.getTracer(tracerName).startSpan("mcp.serve");
 }
 
+export function startStartup(): Span {
+  return trace.getTracer(tracerName).startSpan("mcp.startup");
+}
+
+export function startRequest(parent: Context): Span {
+  return trace.getTracer(tracerName).startSpan("mcp.request", {}, parent);
+}
+
+export function requestSpanContext(parent: Context, span: Span): Context {
+  return trace.setSpan(parent, span);
+}
+
+export function startTool(parent: Context, name: string): Span {
+  return trace.getTracer(tracerName).startSpan(
+    "mcp.tool",
+    { attributes: { "mcp.tool.name": name } },
+    parent,
+  );
+}
+
+export async function traceRPC<T>(
+  parent: Context,
+  method: "tools/list" | "tools/call",
+  operation: (child: Context) => T | Promise<T>,
+): Promise<T> {
+  const span = trace.getTracer(tracerName).startSpan(
+    "mcp.rpc",
+    { attributes: { "mcp.rpc.method": method } },
+    parent,
+  );
+  try {
+    return await operation(requestSpanContext(parent, span));
+  } catch (error) {
+    markSpanFailed(span, "MCP RPC failed");
+    throw error;
+  } finally {
+    span.end();
+  }
+}
+
+export async function traceUnknownRPC<T>(
+  parent: Context,
+  operation: () => T | Promise<T>,
+): Promise<T> {
+  const span = trace.getTracer(tracerName).startSpan(
+    "mcp.rpc",
+    { attributes: { "mcp.rpc.method": "unknown" } },
+    parent,
+  );
+  try {
+    return await operation();
+  } catch (error) {
+    markSpanFailed(span, "MCP RPC failed");
+    throw error;
+  } finally {
+    span.end();
+  }
+}
+
+export function traceMasterPasswordCheck<T extends "success" | "error" | "unconfigured">(
+  initial: boolean,
+  check: () => T,
+): T {
+  const span = trace.getTracer(tracerName).startSpan("mcp.master_password.check", {
+    attributes: { "mcp.master_password.initial": initial },
+  });
+  try {
+    const result = check();
+    span.setAttribute("mcp.master_password.result", result);
+    if (result === "error") {
+      span.setStatus({ code: SpanStatusCode.ERROR, message: "Master password check failed" });
+    }
+    return result;
+  } catch (error) {
+    span.setStatus({ code: SpanStatusCode.ERROR, message: "Master password check failed" });
+    throw error;
+  } finally {
+    span.end();
+  }
+}
+
+export function markSpanFailed(span: Span, message: string): void {
+  span.setStatus({ code: SpanStatusCode.ERROR, message });
+}
+
 export async function traceRefresh<T>(
   parent: Context | undefined,
   refresh: () => Promise<T>,
@@ -64,19 +149,32 @@ export async function traceRefresh<T>(
   }
 }
 
-export function recordCommunicationFailure(parent: Context): string {
-  return recordFailure(parent, "mcp.session", "MCP communication failed");
+export function recordCommunicationFailure(parent: Context, recordedSpan?: Span): string {
+  return recordedSpan
+    ? validTraceId(recordedSpan)
+    : recordFailure(parent, "mcp.session", "MCP communication failed");
 }
 
-export function recordToolFailure(parent: Context): string {
-  return recordFailure(parent, "mcp.tool", "MCP tool failed");
+export function recordProtocolFailure(parent: Context): string {
+  return recordFailure(parent, "mcp.protocol", "MCP protocol failed");
+}
+
+export function recordToolFailure(parent: Context, recordedSpan?: Span): string {
+  return recordedSpan
+    ? validTraceId(recordedSpan)
+    : recordFailure(parent, "mcp.tool", "MCP tool failed");
 }
 
 function recordFailure(parent: Context, name: string, message: string): string {
   const span = trace.getTracer(tracerName).startSpan(name, {}, parent);
   span.setStatus({ code: SpanStatusCode.ERROR, message });
-  const traceId = span.spanContext().traceId;
+  const traceId = validTraceId(span);
   span.end();
+  return traceId;
+}
+
+function validTraceId(span: Span): string {
+  const traceId = span.spanContext().traceId;
   return /^[0-9a-f]{32}$/.test(traceId) && !/^0+$/.test(traceId) ? traceId : "";
 }
 
